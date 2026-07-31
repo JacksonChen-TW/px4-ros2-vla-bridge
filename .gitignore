@@ -1,0 +1,19 @@
+build/
+install/
+log/
+
+__pycache__/
+*.pyc
+*.pyo
+
+*.bak*
+*.backup*
+*.before_*
+*~
+
+.vscode/
+.idea/
+.DS_Store
+
+# External PX4 message repository
+src/px4_msgs/

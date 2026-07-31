@@ -1,0 +1,42 @@
+px4_vla_phase1:
+  ros__parameters:
+    # Default PX4 uXRCE-DDS topic root for a single vehicle.
+    px4_topic_prefix: /fmu
+
+    # Positive altitude above the captured takeoff point.
+    # PX4 local coordinates are NED, so the code converts this to a lower z.
+    takeoff_height_m: 3.0
+
+    # Offboard heartbeat and setpoint frequency.
+    control_rate_hz: 10.0
+    prestream_duration_sec: 2.0
+
+    # Command and telemetry safety timing.
+    command_retry_sec: 1.0
+    telemetry_timeout_sec: 1.5
+    offboard_timeout_sec: 12.0
+    arm_timeout_sec: 12.0
+    takeoff_timeout_sec: 35.0
+    landing_timeout_sec: 60.0
+    reset_hold_timeout_sec: 8.0
+
+    # Conditions used to declare that takeoff is complete.
+    altitude_tolerance_m: 0.25
+    vertical_speed_tolerance_mps: 0.30
+    hover_stable_time_sec: 1.5
+
+    # Keep false for the first SITL tests. Start via the ROS service.
+    auto_start: false
+
+    # Zero means hover until the land service is called.
+    auto_land_after_sec: 0.0
+
+    # PX4 normally disarms automatically after landing.
+    auto_disarm_after_landing: false
+    auto_disarm_delay_sec: 3.0
+
+    # Default MAVLink/PX4 system identifiers for one vehicle.
+    target_system: 1
+    target_component: 1
+    source_system: 1
+    source_component: 1
