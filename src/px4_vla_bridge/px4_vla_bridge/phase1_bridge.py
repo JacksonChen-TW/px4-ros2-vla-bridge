@@ -30,6 +30,7 @@ from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
 from px4_vla_bridge.phase1_state import Phase1State, StabilityGate
+from px4_vla_bridge.start_gate import StartGateInput, evaluate_start_gate
 
 
 class PX4VLAPhase1Bridge(Node):
@@ -123,6 +124,9 @@ class PX4VLAPhase1Bridge(Node):
         )
 
         self.create_service(Trigger, '~/start', self._start_service)
+        self.create_service(
+            Trigger, '~/check_start', self._check_start_service
+        )
         self.create_service(Trigger, '~/arm_test', self._arm_test_service)
         self.create_service(Trigger, '~/land', self._land_service)
         self.create_service(Trigger, '~/reset', self._reset_service)
@@ -284,6 +288,40 @@ class PX4VLAPhase1Bridge(Node):
         self.get_logger().info(
             f'PX4 command ACK: command={msg.command}, result={msg.result}'
         )
+
+    def _check_start_service(
+        self, _request: Trigger.Request, response: Trigger.Response
+    ) -> Trigger.Response:
+        if self.state != Phase1State.READY:
+            response.success = False
+            response.message = (
+                f'Start prerequisites not satisfied: '
+                f'bridge state is {self.state.value}.'
+            )
+            return response
+
+        if self._is_armed():
+            response.success = False
+            response.message = (
+                'Start prerequisites not satisfied: PX4 is already armed.'
+            )
+            return response
+
+        flight_ready_error = self._flight_ready_error()
+        if flight_ready_error is not None:
+            response.success = False
+            response.message = (
+                f'Start prerequisites not satisfied: '
+                f'{flight_ready_error}'
+            )
+            return response
+
+        response.success = True
+        response.message = (
+            'Bridge start prerequisites are satisfied. '
+            'PX4 will make the final mode and arming decision.'
+        )
+        return response
 
     def _start_service(
         self, _request: Trigger.Request, response: Trigger.Response
@@ -897,6 +935,11 @@ class PX4VLAPhase1Bridge(Node):
         )
 
     def _flight_ready_error(self) -> Optional[str]:
+        now = time.monotonic()
+
+        if self._telemetry_stale(now):
+            return 'PX4 telemetry is stale.'
+
         if self.vehicle_status is None:
             return 'PX4 vehicle status is unavailable.'
 
@@ -906,57 +949,18 @@ class PX4VLAPhase1Bridge(Node):
         if self.land_detected is None:
             return 'PX4 land detector status is unavailable.'
 
-        if self.vehicle_status.failsafe:
-            return 'PX4 failsafe is active.'
-
-        if (
-            hasattr(self.vehicle_status, 'pre_flight_checks_pass')
-            and not self.vehicle_status.pre_flight_checks_pass
-        ):
-            return 'PX4 pre-flight checks have not passed.'
-
-        if not self._is_landed():
-            return 'PX4 does not report the vehicle as landed.'
-
-        if not self._is_at_rest():
-            return 'PX4 does not report the vehicle as at rest.'
-
         position = self.local_position
-
-        if not position.xy_valid:
-            return 'PX4 horizontal position is invalid.'
-
-        if not position.z_valid:
-            return 'PX4 vertical position is invalid.'
-
-        if not position.v_xy_valid:
-            return 'PX4 horizontal velocity is invalid.'
-
-        if not position.v_z_valid:
-            return 'PX4 vertical velocity is invalid.'
-
-        if not position.xy_global:
-            return 'PX4 global horizontal position is invalid.'
-
-        if position.dead_reckoning:
-            return 'PX4 is in dead-reckoning mode.'
-
-        if not position.heading_good_for_control:
-            return 'PX4 heading is not ready for position control.'
-
-        coordinates = (
-            position.x,
-            position.y,
-            position.z,
-            position.vx,
-            position.vy,
-            position.vz,
-            position.heading,
+        gate_input = StartGateInput(
+            failsafe=bool(self.vehicle_status.failsafe),
+            landed=bool(self.land_detected.landed),
+            xy_valid=bool(position.xy_valid),
+            z_valid=bool(position.z_valid),
+            x=float(position.x),
+            y=float(position.y),
+            z=float(position.z),
+            heading=float(position.heading),
         )
-        if not all(math.isfinite(float(value)) for value in coordinates):
-            return 'PX4 position, velocity, or heading contains invalid data.'
-
-        return None
+        return evaluate_start_gate(gate_input)
 
     def _telemetry_ready(self) -> bool:
         if self.vehicle_status is None or self.local_position is None:
