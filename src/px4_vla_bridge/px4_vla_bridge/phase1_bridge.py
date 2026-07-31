@@ -301,18 +301,10 @@ class PX4VLAPhase1Bridge(Node):
             response.message = 'Start rejected because PX4 is already armed.'
             return response
 
-        if self.land_detected is not None and not self.land_detected.landed:
+        flight_ready_error = self._flight_ready_error()
+        if flight_ready_error is not None:
             response.success = False
-            response.message = 'Start rejected because PX4 is not landed.'
-            return response
-
-        if (
-            self.vehicle_status is not None
-            and hasattr(self.vehicle_status, 'pre_flight_checks_pass')
-            and not self.vehicle_status.pre_flight_checks_pass
-        ):
-            response.success = False
-            response.message = 'Start rejected: PX4 pre-flight checks have not passed.'
+            response.message = f'Start rejected: {flight_ready_error}'
             return response
 
         self.arm_test_mode = False
@@ -338,14 +330,28 @@ class PX4VLAPhase1Bridge(Node):
             response.message = 'Arm test rejected because PX4 is already armed.'
             return response
 
-        if self.land_detected is not None and not self.land_detected.landed:
+        if not self._is_landed():
             response.success = False
             response.message = 'Arm test rejected because PX4 is not landed.'
             return response
 
+        if not self._is_at_rest():
+            response.success = False
+            response.message = 'Arm test rejected because PX4 is not at rest.'
+            return response
+
+        if self.vehicle_status is None:
+            response.success = False
+            response.message = 'Arm test rejected: PX4 status is unavailable.'
+            return response
+
+        if self.vehicle_status.failsafe:
+            response.success = False
+            response.message = 'Arm test rejected because PX4 failsafe is active.'
+            return response
+
         if (
-            self.vehicle_status is not None
-            and hasattr(self.vehicle_status, 'pre_flight_checks_pass')
+            hasattr(self.vehicle_status, 'pre_flight_checks_pass')
             and not self.vehicle_status.pre_flight_checks_pass
         ):
             response.success = False
@@ -358,7 +364,8 @@ class PX4VLAPhase1Bridge(Node):
         self._begin_flight()
         response.success = True
         response.message = (
-            'No-prop arm test started: Offboard -> Arm -> Disarm.'
+            'No-prop arm test started: '
+            'Offboard -> Arm -> Hold -> Disarm.'
         )
         return response
 
@@ -888,6 +895,68 @@ class PX4VLAPhase1Bridge(Node):
         return self.takeoff_stability.update(
             altitude_ok and vertical_speed_ok
         )
+
+    def _flight_ready_error(self) -> Optional[str]:
+        if self.vehicle_status is None:
+            return 'PX4 vehicle status is unavailable.'
+
+        if self.local_position is None:
+            return 'PX4 local position is unavailable.'
+
+        if self.land_detected is None:
+            return 'PX4 land detector status is unavailable.'
+
+        if self.vehicle_status.failsafe:
+            return 'PX4 failsafe is active.'
+
+        if (
+            hasattr(self.vehicle_status, 'pre_flight_checks_pass')
+            and not self.vehicle_status.pre_flight_checks_pass
+        ):
+            return 'PX4 pre-flight checks have not passed.'
+
+        if not self._is_landed():
+            return 'PX4 does not report the vehicle as landed.'
+
+        if not self._is_at_rest():
+            return 'PX4 does not report the vehicle as at rest.'
+
+        position = self.local_position
+
+        if not position.xy_valid:
+            return 'PX4 horizontal position is invalid.'
+
+        if not position.z_valid:
+            return 'PX4 vertical position is invalid.'
+
+        if not position.v_xy_valid:
+            return 'PX4 horizontal velocity is invalid.'
+
+        if not position.v_z_valid:
+            return 'PX4 vertical velocity is invalid.'
+
+        if not position.xy_global:
+            return 'PX4 global horizontal position is invalid.'
+
+        if position.dead_reckoning:
+            return 'PX4 is in dead-reckoning mode.'
+
+        if not position.heading_good_for_control:
+            return 'PX4 heading is not ready for position control.'
+
+        coordinates = (
+            position.x,
+            position.y,
+            position.z,
+            position.vx,
+            position.vy,
+            position.vz,
+            position.heading,
+        )
+        if not all(math.isfinite(float(value)) for value in coordinates):
+            return 'PX4 position, velocity, or heading contains invalid data.'
+
+        return None
 
     def _telemetry_ready(self) -> bool:
         if self.vehicle_status is None or self.local_position is None:
