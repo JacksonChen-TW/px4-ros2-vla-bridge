@@ -1,0 +1,24 @@
+[Unit]
+Description=PX4 MAVLink Router to Wi-Fi QGroundControl
+Wants=network-online.target
+After=network-online.target px4-uxrce-agent.service
+
+[Service]
+Type=simple
+User=jackson
+Group=jackson
+SupplementaryGroups=dialout
+
+# PX4 USB 有時比系統服務稍晚出現，最多等待 30 秒。
+ExecStartPre=/bin/bash -c 'for i in {1..30}; do test -e /dev/serial/by-id/usb-Auterion_PX4_FMU_v6C.x_0-if00 && exit 0; sleep 1; done; exit 1'
+
+ExecStart=/usr/bin/mavlink-routerd \
+  -t 0 \
+  -e 192.168.1.255:14550 \
+  /dev/serial/by-id/usb-Auterion_PX4_FMU_v6C.x_0-if00
+
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
