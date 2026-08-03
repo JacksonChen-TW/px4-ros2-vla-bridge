@@ -5,7 +5,7 @@ px4_vla_phase1:
 
     # Positive altitude above the captured takeoff point.
     # PX4 local coordinates are NED, so the code converts this to a lower z.
-    takeoff_height_m: 3.0
+    takeoff_height_m: 1.0
 
     # Offboard heartbeat and setpoint frequency.
     control_rate_hz: 10.0
@@ -29,14 +29,14 @@ px4_vla_phase1:
     auto_start: false
 
     # Zero means hover until the land service is called.
-    auto_land_after_sec: 0.0
+    auto_land_after_sec: 3.0
 
     # PX4 normally disarms automatically after landing.
-    auto_disarm_after_landing: false
+    auto_disarm_after_landing: true
     auto_disarm_delay_sec: 3.0
 
     # Default MAVLink/PX4 system identifiers for one vehicle.
-    target_system: 1
+    target_system: 8
     target_component: 1
     source_system: 1
     source_component: 1

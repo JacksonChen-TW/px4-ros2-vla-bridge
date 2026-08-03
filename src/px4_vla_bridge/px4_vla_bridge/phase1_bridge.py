@@ -172,7 +172,7 @@ class PX4VLAPhase1Bridge(Node):
 
     def _declare_parameters(self) -> None:
         self.declare_parameter('px4_topic_prefix', '/fmu')
-        self.declare_parameter('takeoff_height_m', 3.0)
+        self.declare_parameter('takeoff_height_m', 1.0)
         self.declare_parameter('control_rate_hz', 10.0)
         self.declare_parameter('prestream_duration_sec', 2.0)
         self.declare_parameter('command_retry_sec', 1.0)
@@ -187,10 +187,10 @@ class PX4VLAPhase1Bridge(Node):
         self.declare_parameter('vertical_speed_tolerance_mps', 0.30)
         self.declare_parameter('hover_stable_time_sec', 1.5)
         self.declare_parameter('auto_start', False)
-        self.declare_parameter('auto_land_after_sec', 0.0)
-        self.declare_parameter('auto_disarm_after_landing', False)
+        self.declare_parameter('auto_land_after_sec', 3.0)
+        self.declare_parameter('auto_disarm_after_landing', True)
         self.declare_parameter('auto_disarm_delay_sec', 3.0)
-        self.declare_parameter('target_system', 1)
+        self.declare_parameter('target_system', 8)
         self.declare_parameter('target_component', 1)
         self.declare_parameter('source_system', 1)
         self.declare_parameter('source_component', 1)
