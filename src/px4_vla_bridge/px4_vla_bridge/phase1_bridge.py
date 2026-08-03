@@ -45,6 +45,14 @@ class PX4VLAPhase1Bridge(Node):
         Phase1State.HOVER,
     }
 
+    PILOT_TAKEOVER_STATES = {
+        VehicleStatus.NAVIGATION_STATE_MANUAL,
+        VehicleStatus.NAVIGATION_STATE_ALTCTL,
+        VehicleStatus.NAVIGATION_STATE_POSCTL,
+        VehicleStatus.NAVIGATION_STATE_ACRO,
+        VehicleStatus.NAVIGATION_STATE_STAB,
+    }
+
     ARM_TEST_HOLD_SEC = 3.0
 
     def __init__(self) -> None:
@@ -431,6 +439,13 @@ class PX4VLAPhase1Bridge(Node):
             )
             return response
 
+        if self.state == Phase1State.MANUAL_TAKEOVER:
+            response.success = False
+            response.message = (
+                'Land request rejected because the RC pilot has control.'
+            )
+            return response
+
         if self.state == Phase1State.LANDING:
             response.success = True
             response.message = 'Landing is already in progress.'
@@ -559,6 +574,9 @@ class PX4VLAPhase1Bridge(Node):
                 self._publish_offboard_control_mode()
                 self._publish_position_setpoint()
                 self._run_active_state(now)
+
+        elif self.state == Phase1State.MANUAL_TAKEOVER:
+            self._run_manual_takeover()
 
         elif self.state == Phase1State.LANDING:
             self._run_landing(now)
@@ -775,7 +793,7 @@ class PX4VLAPhase1Bridge(Node):
             if not self._is_armed():
                 self._enter_error('Vehicle disarmed unexpectedly during takeoff.')
             elif not self._is_offboard():
-                self._enter_error('Vehicle left Offboard mode during takeoff.')
+                self._handle_offboard_exit('takeoff')
             elif self._state_age(now) > self.takeoff_timeout_sec:
                 self._enter_error('Takeoff altitude was not reached in time.')
             elif self._takeoff_is_stable():
@@ -789,7 +807,7 @@ class PX4VLAPhase1Bridge(Node):
             if not self._is_armed():
                 self._enter_error('Vehicle disarmed unexpectedly while hovering.')
             elif not self._is_offboard():
-                self._enter_error('Vehicle left Offboard mode while hovering.')
+                self._handle_offboard_exit('hover')
             elif (
                 self.auto_land_after_sec > 0.0
                 and self.hover_started_at is not None
@@ -799,6 +817,41 @@ class PX4VLAPhase1Bridge(Node):
                     Phase1State.LANDING,
                     'Automatic hover duration completed.',
                 )
+
+    def _handle_offboard_exit(self, flight_phase: str) -> None:
+        if self._is_auto_land():
+            self._transition(
+                Phase1State.LANDING,
+                (
+                    f'PX4 entered Auto Land during {flight_phase}; '
+                    'continuing landing supervision.'
+                ),
+            )
+            return
+
+        if self._manual_takeover_requested():
+            self._transition(
+                Phase1State.MANUAL_TAKEOVER,
+                (
+                    f'RC pilot took over from Offboard during '
+                    f'{flight_phase}.'
+                ),
+            )
+            return
+
+        self._enter_error(
+            f'Vehicle left Offboard mode unexpectedly during {flight_phase}.'
+        )
+
+    def _run_manual_takeover(self) -> None:
+        # The Bridge must not publish Offboard setpoints, request a mode,
+        # issue Land, or request Disarm while the RC pilot is in control.
+        if not self._is_armed():
+            self._clear_flight_plan()
+            self._transition(
+                Phase1State.FINISHED,
+                'Manual takeover completed and PX4 is disarmed.',
+            )
 
     def _run_landing(self, now: float) -> None:
         if not self._is_armed():
@@ -1007,6 +1060,22 @@ class PX4VLAPhase1Bridge(Node):
         return (
             now - self.last_status_rx_at > self.telemetry_timeout_sec
             or now - self.last_position_rx_at > self.telemetry_timeout_sec
+        )
+
+    def _manual_takeover_requested(self) -> bool:
+        if self.vehicle_status is None:
+            return False
+
+        intention = int(
+            self.vehicle_status.nav_state_user_intention
+        )
+        actual = int(self.vehicle_status.nav_state)
+
+        return bool(
+            not self.vehicle_status.failsafe
+            and intention in self.PILOT_TAKEOVER_STATES
+            and actual in self.PILOT_TAKEOVER_STATES
+            and intention == actual
         )
 
     def _is_offboard(self) -> bool:
