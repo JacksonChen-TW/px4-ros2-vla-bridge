@@ -14,6 +14,11 @@ px4_vla_phase1:
     # Command and telemetry safety timing.
     command_retry_sec: 1.0
     telemetry_timeout_sec: 1.5
+
+    # VehicleLandDetected is normally published near 1 Hz, so it needs
+    # a separate timeout with sufficient scheduling and packet-loss margin.
+    land_telemetry_timeout_sec: 3.0
+
     offboard_timeout_sec: 12.0
     arm_timeout_sec: 12.0
     takeoff_timeout_sec: 35.0

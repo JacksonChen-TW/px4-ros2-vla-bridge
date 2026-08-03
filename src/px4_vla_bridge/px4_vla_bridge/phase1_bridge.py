@@ -177,6 +177,7 @@ class PX4VLAPhase1Bridge(Node):
         self.declare_parameter('prestream_duration_sec', 2.0)
         self.declare_parameter('command_retry_sec', 1.0)
         self.declare_parameter('telemetry_timeout_sec', 1.5)
+        self.declare_parameter('land_telemetry_timeout_sec', 3.0)
         self.declare_parameter('offboard_timeout_sec', 12.0)
         self.declare_parameter('arm_timeout_sec', 12.0)
         self.declare_parameter('disarm_timeout_sec', 8.0)
@@ -203,6 +204,9 @@ class PX4VLAPhase1Bridge(Node):
         self.prestream_duration_sec = float(value('prestream_duration_sec'))
         self.command_retry_sec = float(value('command_retry_sec'))
         self.telemetry_timeout_sec = float(value('telemetry_timeout_sec'))
+        self.land_telemetry_timeout_sec = float(
+            value('land_telemetry_timeout_sec')
+        )
         self.offboard_timeout_sec = float(value('offboard_timeout_sec'))
         self.arm_timeout_sec = float(value('arm_timeout_sec'))
         self.disarm_timeout_sec = float(value('disarm_timeout_sec'))
@@ -232,6 +236,7 @@ class PX4VLAPhase1Bridge(Node):
             'prestream_duration_sec': self.prestream_duration_sec,
             'command_retry_sec': self.command_retry_sec,
             'telemetry_timeout_sec': self.telemetry_timeout_sec,
+            'land_telemetry_timeout_sec': self.land_telemetry_timeout_sec,
             'offboard_timeout_sec': self.offboard_timeout_sec,
             'arm_timeout_sec': self.arm_timeout_sec,
             'disarm_timeout_sec': self.disarm_timeout_sec,
@@ -813,6 +818,7 @@ class PX4VLAPhase1Bridge(Node):
 
         auto_disarm_due = (
             self.auto_disarm_after_landing
+            and not self._land_telemetry_stale(now)
             and self._is_landed()
             and self.landed_since is not None
             and now - self.landed_since >= self.auto_disarm_delay_sec
@@ -834,9 +840,9 @@ class PX4VLAPhase1Bridge(Node):
         if not self._is_armed():
             return
 
-        # If PX4 still reports landed, request a normal disarm.
+        # Only trust a fresh landed report before requesting disarm.
         # Never use force-disarm automatically.
-        if self._is_landed():
+        if not self._land_telemetry_stale(now) and self._is_landed():
             if self._command_retry_due(now):
                 self._send_vehicle_command(
                     VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM,
@@ -961,6 +967,9 @@ class PX4VLAPhase1Bridge(Node):
         if self.land_detected is None:
             return 'PX4 land detector status is unavailable.'
 
+        if self._land_telemetry_stale(now):
+            return 'PX4 land detector telemetry is stale.'
+
         position = self.local_position
         gate_input = StartGateInput(
             failsafe=bool(self.vehicle_status.failsafe),
@@ -983,6 +992,14 @@ class PX4VLAPhase1Bridge(Node):
             for value in (position.x, position.y, position.z)
         )
         return bool(position.xy_valid and position.z_valid and coordinates_valid)
+
+    def _land_telemetry_stale(self, now: float) -> bool:
+        if self.last_land_rx_at is None:
+            return True
+        return (
+            now - self.last_land_rx_at
+            > self.land_telemetry_timeout_sec
+        )
 
     def _telemetry_stale(self, now: float) -> bool:
         if self.last_status_rx_at is None or self.last_position_rx_at is None:
