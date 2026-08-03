@@ -17,3 +17,6 @@ __pycache__/
 
 # External PX4 message repository
 src/px4_msgs/
+
+# Flight test records
+test_records/
