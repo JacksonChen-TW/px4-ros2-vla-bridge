@@ -28,10 +28,12 @@ px4_vla_phase1:
     # Keep false for the first SITL tests. Start via the ROS service.
     auto_start: false
 
-    # Zero means hover until the land service is called.
+    # Initial flight: hover for 3 seconds, then request landing.
+    # Set to zero only when manual /land control is desired.
     auto_land_after_sec: 3.0
 
-    # PX4 normally disarms automatically after landing.
+    # Request a normal PX4 disarm after landed is stable.
+    # Automatic force-disarm is never used.
     auto_disarm_after_landing: true
     auto_disarm_delay_sec: 3.0
 

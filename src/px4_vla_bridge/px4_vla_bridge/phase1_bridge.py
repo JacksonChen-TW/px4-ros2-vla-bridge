@@ -419,6 +419,18 @@ class PX4VLAPhase1Bridge(Node):
             response.message = f'No active flight in {self.state.value}.'
             return response
 
+        if self.state == Phase1State.ERROR:
+            response.success = True
+            response.message = (
+                'ERROR failsafe is already handling landing or disarm.'
+            )
+            return response
+
+        if self.state == Phase1State.LANDING:
+            response.success = True
+            response.message = 'Landing is already in progress.'
+            return response
+
         if not self._is_armed():
             self._clear_flight_plan()
             self._transition(
