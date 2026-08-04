@@ -1,0 +1,319 @@
+"""Tests for the read-only legacy telemetry ROS node."""
+
+import json
+import math
+
+import pytest
+from px4_msgs.msg import (
+    BatteryStatus,
+    SensorCombined,
+    SensorGps,
+    VehicleAttitude,
+    VehicleLocalPosition,
+    VehicleStatus,
+)
+
+from px4_vla_bridge.legacy_schema import LEGACY_TASK_NAME
+from px4_vla_bridge.legacy_telemetry import LegacyTelemetrySnapshot
+from px4_vla_bridge.legacy_telemetry_node import LegacyTelemetryNode
+
+
+class FakeLogger:
+    def __init__(self):
+        self.warnings = []
+
+    def warning(self, message, **kwargs):
+        self.warnings.append(message)
+
+
+class FakePublisher:
+    def __init__(self):
+        self.messages = []
+
+    def publish(self, message):
+        self.messages.append(message)
+
+
+class FakeNode:
+    _all_finite = staticmethod(LegacyTelemetryNode._all_finite)
+
+    def __init__(self):
+        self.snapshot = LegacyTelemetrySnapshot()
+        self.logger = FakeLogger()
+
+    def get_logger(self):
+        return self.logger
+
+
+def test_px4_topic_builder():
+    assert LegacyTelemetryNode._px4_topic(
+        'out/sensor_combined'
+    ) == '/fmu/out/sensor_combined'
+
+
+def test_versioned_topic_builder():
+    version = int(getattr(VehicleStatus, 'MESSAGE_VERSION', 0))
+    expected = '/fmu/out/vehicle_status'
+
+    if version > 0:
+        expected += f'_v{version}'
+
+    assert LegacyTelemetryNode._versioned_px4_topic(
+        'out/vehicle_status',
+        VehicleStatus,
+    ) == expected
+
+
+@pytest.mark.parametrize(
+    ('values', 'expected'),
+    [
+        ((1.0, 2.0, 3.0), True),
+        ((0, -1, 2), True),
+        ((math.nan,), False),
+        ((math.inf,), False),
+        ((None,), False),
+        (('not-a-number',), False),
+    ],
+)
+def test_all_finite(values, expected):
+    assert LegacyTelemetryNode._all_finite(values) is expected
+
+
+def test_sensor_combined_callback_updates_snapshot():
+    node = FakeNode()
+    msg = SensorCombined()
+    msg.accelerometer_m_s2 = [9.80665, 0.0, -9.80665]
+    msg.gyro_rad = [1.0, 0.0, -1.0]
+
+    LegacyTelemetryNode._sensor_combined_callback(node, msg)
+
+    assert node.snapshot.raw_accel_x == pytest.approx(1000.0)
+    assert node.snapshot.raw_accel_y == pytest.approx(0.0)
+    assert node.snapshot.raw_accel_z == pytest.approx(-1000.0)
+    assert node.snapshot.raw_gyro_x == pytest.approx(1000.0)
+    assert node.snapshot.raw_gyro_y == pytest.approx(0.0)
+    assert node.snapshot.raw_gyro_z == pytest.approx(-1000.0)
+
+
+def test_sensor_combined_rejects_non_finite_data():
+    node = FakeNode()
+    node.snapshot.raw_accel_x = 123.0
+
+    msg = SensorCombined()
+    msg.accelerometer_m_s2 = [math.nan, 0.0, 0.0]
+    msg.gyro_rad = [0.0, 0.0, 0.0]
+
+    LegacyTelemetryNode._sensor_combined_callback(node, msg)
+
+    assert node.snapshot.raw_accel_x == 123.0
+    assert node.logger.warnings
+
+
+def test_attitude_callback_updates_snapshot():
+    node = FakeNode()
+    msg = VehicleAttitude()
+    msg.q = [
+        math.cos(math.pi / 4.0),
+        0.0,
+        0.0,
+        math.sin(math.pi / 4.0),
+    ]
+
+    LegacyTelemetryNode._vehicle_attitude_callback(node, msg)
+
+    assert node.snapshot.roll_rad == pytest.approx(0.0)
+    assert node.snapshot.pitch_rad == pytest.approx(0.0)
+    assert node.snapshot.yaw_rad == pytest.approx(math.pi / 2.0)
+
+
+def test_attitude_callback_rejects_zero_quaternion():
+    node = FakeNode()
+    node.snapshot.yaw_rad = 0.75
+
+    msg = VehicleAttitude()
+    msg.q = [0.0, 0.0, 0.0, 0.0]
+
+    LegacyTelemetryNode._vehicle_attitude_callback(node, msg)
+
+    assert node.snapshot.yaw_rad == 0.75
+    assert node.logger.warnings
+
+
+def test_gps_callback_rejects_invalid_fix():
+    node = FakeNode()
+    node.snapshot.gps_lat_deg = 25.0
+    node.snapshot.gps_lon_deg = 121.0
+
+    msg = SensorGps()
+    msg.fix_type = 0
+    msg.latitude_deg = 24.0
+    msg.longitude_deg = 120.0
+    msg.satellites_used = 3
+
+    LegacyTelemetryNode._sensor_gps_callback(node, msg)
+
+    assert node.snapshot.gps_lat_deg == 25.0
+    assert node.snapshot.gps_lon_deg == 121.0
+    assert node.logger.warnings
+
+
+def test_gps_callback_accepts_valid_fix():
+    node = FakeNode()
+
+    msg = SensorGps()
+    msg.fix_type = 3
+    msg.latitude_deg = 25.0478
+    msg.longitude_deg = 121.5319
+    msg.satellites_used = 12
+
+    LegacyTelemetryNode._sensor_gps_callback(node, msg)
+
+    assert node.snapshot.gps_lat_deg == pytest.approx(25.0478)
+    assert node.snapshot.gps_lon_deg == pytest.approx(121.5319)
+    assert node.snapshot.satellites_used == 12
+
+
+def test_local_position_callback_rejects_invalid_estimate():
+    node = FakeNode()
+    node.snapshot.local_north_m = 8.0
+
+    msg = VehicleLocalPosition()
+    msg.xy_valid = False
+    msg.z_valid = True
+    msg.x = 100.0
+    msg.y = 200.0
+    msg.z = -10.0
+    msg.heading = 0.0
+
+    LegacyTelemetryNode._vehicle_local_position_callback(node, msg)
+
+    assert node.snapshot.local_north_m == 8.0
+    assert node.logger.warnings
+
+
+def test_local_position_callback_updates_snapshot():
+    node = FakeNode()
+
+    msg = VehicleLocalPosition()
+    msg.xy_valid = True
+    msg.z_valid = True
+    msg.x = 2.5
+    msg.y = -1.5
+    msg.z = -3.0
+    msg.heading = -math.pi / 2.0
+
+    LegacyTelemetryNode._vehicle_local_position_callback(node, msg)
+
+    assert node.snapshot.local_north_m == pytest.approx(2.5)
+    assert node.snapshot.local_east_m == pytest.approx(-1.5)
+    assert node.snapshot.local_altitude_m == pytest.approx(3.0)
+    assert node.snapshot.relative_altitude_m == pytest.approx(3.0)
+    assert node.snapshot.heading_deg == pytest.approx(270.0)
+
+
+def test_battery_callback_rejects_disconnected_battery():
+    node = FakeNode()
+    node.snapshot.battery_voltage_v = 15.0
+
+    msg = BatteryStatus()
+    msg.connected = False
+    msg.voltage_v = 1.0
+    msg.current_a = 2.0
+
+    LegacyTelemetryNode._battery_status_callback(node, msg)
+
+    assert node.snapshot.battery_voltage_v == 15.0
+    assert node.logger.warnings
+
+
+def test_battery_callback_updates_snapshot():
+    node = FakeNode()
+
+    msg = BatteryStatus()
+    msg.connected = True
+    msg.voltage_v = 16.4
+    msg.current_a = 3.2
+
+    LegacyTelemetryNode._battery_status_callback(node, msg)
+
+    assert node.snapshot.battery_voltage_v == pytest.approx(16.4)
+    assert node.snapshot.battery_current_a == pytest.approx(3.2)
+
+
+def test_vehicle_status_callback_updates_flight_mode():
+    node = FakeNode()
+    msg = VehicleStatus()
+    msg.nav_state = 14
+
+    LegacyTelemetryNode._vehicle_status_callback(node, msg)
+
+    assert node.snapshot.flight_mode == 'GUIDED'
+
+
+def test_publish_legacy_topics_builds_all_four_outputs():
+    node = FakeNode()
+    node.sensor_data_pub = FakePublisher()
+    node.task_name_pub = FakePublisher()
+    node.gcs_sensor_pub = FakePublisher()
+    node.gcs_stats_pub = FakePublisher()
+
+    node.snapshot.gps_lat_deg = 25.0
+    node.snapshot.gps_lon_deg = 121.0
+    node.snapshot.relative_altitude_m = 3.0
+    node.snapshot.local_north_m = 1.0
+    node.snapshot.local_east_m = 2.0
+    node.snapshot.local_altitude_m = 3.0
+    node.snapshot.heading_deg = 90.0
+    node.snapshot.battery_voltage_v = 16.0
+    node.snapshot.battery_current_a = 2.5
+    node.snapshot.satellites_used = 10
+    node.snapshot.flight_mode = 'GUIDED'
+
+    LegacyTelemetryNode._publish_legacy_topics(node)
+
+    assert len(node.sensor_data_pub.messages) == 1
+    assert len(node.task_name_pub.messages) == 1
+    assert len(node.gcs_sensor_pub.messages) == 1
+    assert len(node.gcs_stats_pub.messages) == 1
+
+    sensor_fields = node.sensor_data_pub.messages[0].data.split(',')
+    assert len(sensor_fields) == 10
+    assert sensor_fields[:7] == [
+        '25.0',
+        '121.0',
+        '3.0',
+        '1.0',
+        '2.0',
+        '3.0',
+        '90.0',
+    ]
+
+    assert node.task_name_pub.messages[0].data == LEGACY_TASK_NAME
+
+    gcs_sensor = json.loads(node.gcs_sensor_pub.messages[0].data)
+    fly_ctrl = gcs_sensor['Fly_ctrl']
+    assert fly_ctrl['GPS']['lat'] == 25.0
+    assert fly_ctrl['GPS']['lon'] == 121.0
+    assert fly_ctrl['GPS']['num_sats'] == 10
+    assert fly_ctrl['battery']['voltage'] == 16.0
+    assert fly_ctrl['flight_mode']['mode'] == 'GUIDED'
+
+    gcs_stats = json.loads(node.gcs_stats_pub.messages[0].data)
+    assert gcs_stats == {
+        'status': {
+            'code': 500,
+            'des': 'Normal',
+        }
+    }
+
+
+def test_source_contains_no_px4_input_topic():
+    source_path = (
+        'src/px4_vla_bridge/px4_vla_bridge/'
+        'legacy_telemetry_node.py'
+    )
+
+    with open(source_path, encoding='utf-8') as source_file:
+        source = source_file.read()
+
+    assert '/fmu/in' not in source
