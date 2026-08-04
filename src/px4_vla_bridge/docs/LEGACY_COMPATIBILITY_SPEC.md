@@ -36,9 +36,39 @@ The new `sensor_data_full` topic may expose all 25 fields without changing `sens
 
 ## Commands
 
+### action
+
 `action` format: `x,y,z,heading`
 
+The fields preserve the semantics of the legacy ArduPilot supervisor:
+
+1. `x`: North-axis horizontal velocity intent
+2. `y`: East-axis horizontal velocity intent
+3. `z`: legacy vertical intent field
+4. `heading`: relative heading increment in degrees
+
+The legacy implementation multiplied `x`, `y`, and `z` by a gain before
+constructing a Local NED velocity command. It accumulated `heading` in
+degrees and converted the resulting absolute heading to radians before
+sending it to MAVLink.
+
+Although the legacy implementation parsed and scaled `z`, its final
+MAVLink command used a vertical velocity of zero. The PX4 compatibility
+layer must therefore not silently treat `z` as a verified vertical
+velocity command.
+
+The four values are control intents, not absolute Local NED waypoint
+coordinates.
+
+### takeoff
+
 `takeoff` uses a Boolean message.
+
+`true` represents a request to begin the takeoff mission. It must pass
+through the PX4 VLA start gate and flight state machine. It must not
+directly arm PX4, switch flight mode, or publish a trajectory setpoint.
+
+`false` does not currently represent a landing command.
 
 Neither command may bypass the PX4 VLA flight state machine.
 
