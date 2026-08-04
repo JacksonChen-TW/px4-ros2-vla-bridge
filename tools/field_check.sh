@@ -181,12 +181,7 @@ do
   number="${entry#*:}"
 
   if ! awk -v value="$number" \
-    'BEGIN {
-      exit !(
-        value ~ /^[0-9]+([.][0-9]+)?$/ &&
-        value > 0
-      )
-    }'
+    'BEGIN { exit !(value ~ /^[0-9]+([.][0-9]+)?$/ && value > 0) }'
   then
     add_reason "Mission parameter ${name} is unavailable or not positive."
   fi
