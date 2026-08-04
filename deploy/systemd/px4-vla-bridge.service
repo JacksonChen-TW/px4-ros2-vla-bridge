@@ -1,0 +1,19 @@
+[Unit]
+Description=PX4 VLA Phase 1 Bridge
+After=px4-uxrce-agent.service
+Wants=px4-uxrce-agent.service
+
+[Service]
+Type=simple
+User=jackson
+Group=jackson
+WorkingDirectory=/home/jackson/px4_vla_ws
+Environment=PYTHONUNBUFFERED=1
+
+ExecStart=/bin/bash -lc 'source /opt/ros/jazzy/setup.bash && source /home/jackson/px4_vla_ws/install/setup.bash && exec /home/jackson/px4_vla_ws/install/px4_vla_bridge/lib/px4_vla_bridge/phase1_bridge --ros-args --params-file /home/jackson/px4_vla_ws/install/px4_vla_bridge/share/px4_vla_bridge/config/phase1.yaml'
+
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

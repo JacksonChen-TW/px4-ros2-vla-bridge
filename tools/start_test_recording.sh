@@ -32,6 +32,13 @@ echo
 "$WORKSPACE/tools/field_check.sh" \
   > "$OUTPUT_DIR/preflight.txt" 2>&1 || true
 
+ros2 param dump /px4_vla_phase1 \
+  > "$OUTPUT_DIR/bridge_parameters.yaml" 2>&1 || true
+
+timeout 5 ros2 topic echo \
+  --once /px4_vla/phase1/status \
+  > "$OUTPUT_DIR/bridge_status_before_test.txt" 2>&1 || true
+
 sudo journalctl \
   -u px4-vla-bridge.service \
   --since "10 minutes ago" \

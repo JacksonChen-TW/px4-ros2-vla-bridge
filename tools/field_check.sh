@@ -133,6 +133,73 @@ if [[ "$AUTO_START" != "False" && "$AUTO_START" != "false" ]]; then
   add_reason "Bridge auto_start is not disabled."
 fi
 
+get_ros_param() {
+  local parameter="$1"
+
+  ros2 param get /px4_vla_phase1 "$parameter" 2>/dev/null |
+  sed -E 's/^[A-Za-z_]+ value is: //'
+}
+
+TAKEOFF_HEIGHT="$(get_ros_param takeoff_height_m)"
+INITIAL_HOVER="$(get_ros_param initial_hover_sec)"
+MOVE_FORWARD="$(get_ros_param move_forward_m)"
+MOVE_TIMEOUT="$(get_ros_param move_timeout_sec)"
+HORIZONTAL_TOLERANCE="$(get_ros_param horizontal_tolerance_m)"
+VERTICAL_TOLERANCE="$(get_ros_param move_vertical_tolerance_m)"
+HORIZONTAL_SPEED_TOLERANCE="$(get_ros_param horizontal_speed_tolerance_mps)"
+MOVE_STABLE_TIME="$(get_ros_param move_stable_time_sec)"
+WAYPOINT_HOVER="$(get_ros_param hover_at_point_sec)"
+MAX_HORIZONTAL_DISTANCE="$(get_ros_param max_horizontal_distance_m)"
+
+echo
+echo "========== MISSION CONFIGURATION =========="
+
+printf "Takeoff height        : %s m\n" "${TAKEOFF_HEIGHT:-unavailable}"
+printf "Initial hover         : %s s\n" "${INITIAL_HOVER:-unavailable}"
+printf "Forward distance      : %s m\n" "${MOVE_FORWARD:-unavailable}"
+printf "Move timeout          : %s s\n" "${MOVE_TIMEOUT:-unavailable}"
+printf "Horizontal tolerance  : %s m\n" "${HORIZONTAL_TOLERANCE:-unavailable}"
+printf "Vertical tolerance    : %s m\n" "${VERTICAL_TOLERANCE:-unavailable}"
+printf "Horizontal speed tol. : %s m/s\n" "${HORIZONTAL_SPEED_TOLERANCE:-unavailable}"
+printf "Arrival stable time   : %s s\n" "${MOVE_STABLE_TIME:-unavailable}"
+printf "Waypoint hover        : %s s\n" "${WAYPOINT_HOVER:-unavailable}"
+printf "Maximum distance      : %s m\n" "${MAX_HORIZONTAL_DISTANCE:-unavailable}"
+
+for entry in \
+  "takeoff_height_m:$TAKEOFF_HEIGHT" \
+  "initial_hover_sec:$INITIAL_HOVER" \
+  "move_forward_m:$MOVE_FORWARD" \
+  "move_timeout_sec:$MOVE_TIMEOUT" \
+  "horizontal_tolerance_m:$HORIZONTAL_TOLERANCE" \
+  "move_vertical_tolerance_m:$VERTICAL_TOLERANCE" \
+  "horizontal_speed_tolerance_mps:$HORIZONTAL_SPEED_TOLERANCE" \
+  "move_stable_time_sec:$MOVE_STABLE_TIME" \
+  "hover_at_point_sec:$WAYPOINT_HOVER" \
+  "max_horizontal_distance_m:$MAX_HORIZONTAL_DISTANCE"
+do
+  name="${entry%%:*}"
+  number="${entry#*:}"
+
+  if ! awk -v value="$number" \
+    'BEGIN {
+      exit !(
+        value ~ /^[0-9]+([.][0-9]+)?$/ &&
+        value > 0
+      )
+    }'
+  then
+    add_reason "Mission parameter ${name} is unavailable or not positive."
+  fi
+done
+
+if awk \
+  -v move="$MOVE_FORWARD" \
+  -v maximum="$MAX_HORIZONTAL_DISTANCE" \
+  'BEGIN { exit !(move > maximum) }'
+then
+  add_reason "Forward distance exceeds the configured maximum distance."
+fi
+
 echo
 echo "========== VEHICLE STATUS =========="
 
