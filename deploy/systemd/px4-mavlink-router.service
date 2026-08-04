@@ -12,9 +12,11 @@ SupplementaryGroups=dialout
 # PX4 USB 有時比系統服務稍晚出現，最多等待 30 秒。
 ExecStartPre=/bin/bash -c 'for i in {1..30}; do test -e /dev/serial/by-id/usb-Auterion_PX4_FMU_v6C.x_0-if00 && exit 0; sleep 1; done; exit 1'
 
+# 同時轉送至戶外 AP 與實驗室網段的 QGroundControl。
 ExecStart=/usr/bin/mavlink-routerd \
   -t 0 \
   -e 192.168.1.255:14550 \
+  -e 192.168.125.255:14550 \
   /dev/serial/by-id/usb-Auterion_PX4_FMU_v6C.x_0-if00
 
 Restart=always
