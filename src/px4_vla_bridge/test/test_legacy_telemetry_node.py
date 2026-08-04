@@ -35,13 +35,30 @@ class FakePublisher:
 
 
 class FakeNode:
+    PUBLISH_RATE_HZ = LegacyTelemetryNode.PUBLISH_RATE_HZ
+
+    SENSOR_COMBINED_TIMEOUT_SEC = (
+        LegacyTelemetryNode.SENSOR_COMBINED_TIMEOUT_SEC
+    )
+    ATTITUDE_TIMEOUT_SEC = LegacyTelemetryNode.ATTITUDE_TIMEOUT_SEC
+    GPS_TIMEOUT_SEC = LegacyTelemetryNode.GPS_TIMEOUT_SEC
+    LOCAL_POSITION_TIMEOUT_SEC = (
+        LegacyTelemetryNode.LOCAL_POSITION_TIMEOUT_SEC
+    )
+    BATTERY_TIMEOUT_SEC = LegacyTelemetryNode.BATTERY_TIMEOUT_SEC
+    VEHICLE_STATUS_TIMEOUT_SEC = (
+        LegacyTelemetryNode.VEHICLE_STATUS_TIMEOUT_SEC
+    )
+
     _all_finite = staticmethod(LegacyTelemetryNode._all_finite)
+    _is_fresh = staticmethod(LegacyTelemetryNode._is_fresh)
     _sensor_data_ready = LegacyTelemetryNode._sensor_data_ready
     _gcs_sensor_ready = LegacyTelemetryNode._gcs_sensor_ready
 
     def __init__(self):
         self.snapshot = LegacyTelemetrySnapshot()
         self.logger = FakeLogger()
+        self.now_sec = 100.0
 
         self.sensor_combined_valid = False
         self.attitude_valid = False
@@ -49,6 +66,16 @@ class FakeNode:
         self.local_position_valid = False
         self.battery_valid = False
         self.vehicle_status_valid = False
+
+        self.sensor_combined_last_update_sec = None
+        self.attitude_last_update_sec = None
+        self.gps_last_update_sec = None
+        self.local_position_last_update_sec = None
+        self.battery_last_update_sec = None
+        self.vehicle_status_last_update_sec = None
+
+    def _now_seconds(self):
+        return self.now_sec
 
     def get_logger(self):
         return self.logger
@@ -103,6 +130,7 @@ def test_sensor_combined_callback_updates_snapshot():
     assert node.snapshot.raw_gyro_y == pytest.approx(0.0)
     assert node.snapshot.raw_gyro_z == pytest.approx(-1000.0)
     assert node.sensor_combined_valid is True
+    assert node.sensor_combined_last_update_sec == pytest.approx(100.0)
 
 
 def test_sensor_combined_rejects_non_finite_data():
@@ -136,6 +164,7 @@ def test_attitude_callback_updates_snapshot():
     assert node.snapshot.pitch_rad == pytest.approx(0.0)
     assert node.snapshot.yaw_rad == pytest.approx(math.pi / 2.0)
     assert node.attitude_valid is True
+    assert node.attitude_last_update_sec == pytest.approx(100.0)
 
 
 def test_attitude_callback_rejects_zero_quaternion():
@@ -186,6 +215,7 @@ def test_gps_callback_accepts_valid_fix():
     assert node.snapshot.gps_lon_deg == pytest.approx(121.5319)
     assert node.snapshot.satellites_used == 12
     assert node.gps_valid is True
+    assert node.gps_last_update_sec == pytest.approx(100.0)
 
 
 def test_local_position_callback_rejects_invalid_estimate():
@@ -226,6 +256,7 @@ def test_local_position_callback_updates_snapshot():
     assert node.snapshot.relative_altitude_m == pytest.approx(3.0)
     assert node.snapshot.heading_deg == pytest.approx(270.0)
     assert node.local_position_valid is True
+    assert node.local_position_last_update_sec == pytest.approx(100.0)
 
 
 def test_battery_callback_rejects_disconnected_battery():
@@ -257,6 +288,7 @@ def test_battery_callback_updates_snapshot():
     assert node.snapshot.battery_voltage_v == pytest.approx(16.4)
     assert node.snapshot.battery_current_a == pytest.approx(3.2)
     assert node.battery_valid is True
+    assert node.battery_last_update_sec == pytest.approx(100.0)
 
 
 def test_vehicle_status_callback_updates_flight_mode():
@@ -268,9 +300,10 @@ def test_vehicle_status_callback_updates_flight_mode():
 
     assert node.snapshot.flight_mode == 'GUIDED'
     assert node.vehicle_status_valid is True
+    assert node.vehicle_status_last_update_sec == pytest.approx(100.0)
 
 
-def test_readiness_requires_valid_telemetry():
+def test_readiness_requires_valid_and_fresh_telemetry():
     node = FakeNode()
 
     assert node._sensor_data_ready() is False
@@ -278,6 +311,8 @@ def test_readiness_requires_valid_telemetry():
 
     node.gps_valid = True
     node.local_position_valid = True
+    node.gps_last_update_sec = 100.0
+    node.local_position_last_update_sec = 100.0
 
     assert node._sensor_data_ready() is True
     assert node._gcs_sensor_ready() is False
@@ -285,8 +320,78 @@ def test_readiness_requires_valid_telemetry():
     node.attitude_valid = True
     node.battery_valid = True
     node.vehicle_status_valid = True
+    node.attitude_last_update_sec = 100.0
+    node.battery_last_update_sec = 100.0
+    node.vehicle_status_last_update_sec = 100.0
 
     assert node._gcs_sensor_ready() is True
+
+
+def test_sensor_data_stops_when_local_position_is_stale():
+    node = FakeNode()
+    node.gps_valid = True
+    node.local_position_valid = True
+    node.gps_last_update_sec = 100.0
+    node.local_position_last_update_sec = 100.0
+
+    assert node._sensor_data_ready(now_sec=100.4) is True
+    assert node._sensor_data_ready(now_sec=100.6) is False
+
+
+def test_gcs_sensor_stops_when_attitude_is_stale():
+    node = FakeNode()
+
+    node.gps_valid = True
+    node.local_position_valid = True
+    node.attitude_valid = True
+    node.battery_valid = True
+    node.vehicle_status_valid = True
+
+    node.gps_last_update_sec = 100.0
+    node.local_position_last_update_sec = 100.0
+    node.attitude_last_update_sec = 100.0
+    node.battery_last_update_sec = 100.0
+    node.vehicle_status_last_update_sec = 100.0
+
+    assert node._gcs_sensor_ready(now_sec=100.4) is True
+    assert node._gcs_sensor_ready(now_sec=100.6) is False
+
+
+def test_is_fresh_rejects_missing_invalid_future_and_expired_data():
+    assert LegacyTelemetryNode._is_fresh(
+        valid=False,
+        last_update_sec=100.0,
+        timeout_sec=1.0,
+        now_sec=100.0,
+    ) is False
+
+    assert LegacyTelemetryNode._is_fresh(
+        valid=True,
+        last_update_sec=None,
+        timeout_sec=1.0,
+        now_sec=100.0,
+    ) is False
+
+    assert LegacyTelemetryNode._is_fresh(
+        valid=True,
+        last_update_sec=101.0,
+        timeout_sec=1.0,
+        now_sec=100.0,
+    ) is False
+
+    assert LegacyTelemetryNode._is_fresh(
+        valid=True,
+        last_update_sec=98.0,
+        timeout_sec=1.0,
+        now_sec=100.0,
+    ) is False
+
+    assert LegacyTelemetryNode._is_fresh(
+        valid=True,
+        last_update_sec=99.5,
+        timeout_sec=1.0,
+        now_sec=100.0,
+    ) is True
 
 
 def test_publish_before_telemetry_ready_only_publishes_status_topics():
@@ -328,6 +433,12 @@ def test_publish_legacy_topics_builds_all_four_outputs():
     node.attitude_valid = True
     node.battery_valid = True
     node.vehicle_status_valid = True
+
+    node.gps_last_update_sec = 100.0
+    node.local_position_last_update_sec = 100.0
+    node.attitude_last_update_sec = 100.0
+    node.battery_last_update_sec = 100.0
+    node.vehicle_status_last_update_sec = 100.0
 
     LegacyTelemetryNode._publish_legacy_topics(node)
 

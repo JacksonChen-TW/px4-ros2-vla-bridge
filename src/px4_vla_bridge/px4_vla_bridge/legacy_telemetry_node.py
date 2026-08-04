@@ -41,6 +41,13 @@ class LegacyTelemetryNode(Node):
 
     PUBLISH_RATE_HZ = 30.0
 
+    SENSOR_COMBINED_TIMEOUT_SEC = 0.5
+    ATTITUDE_TIMEOUT_SEC = 0.5
+    GPS_TIMEOUT_SEC = 2.0
+    LOCAL_POSITION_TIMEOUT_SEC = 0.5
+    BATTERY_TIMEOUT_SEC = 2.0
+    VEHICLE_STATUS_TIMEOUT_SEC = 2.0
+
     def __init__(self) -> None:
         super().__init__('legacy_telemetry')
 
@@ -52,6 +59,13 @@ class LegacyTelemetryNode(Node):
         self.local_position_valid = False
         self.battery_valid = False
         self.vehicle_status_valid = False
+
+        self.sensor_combined_last_update_sec = None
+        self.attitude_last_update_sec = None
+        self.gps_last_update_sec = None
+        self.local_position_last_update_sec = None
+        self.battery_last_update_sec = None
+        self.vehicle_status_last_update_sec = None
 
         px4_qos = QoSProfile(
             reliability=ReliabilityPolicy.BEST_EFFORT,
@@ -177,6 +191,22 @@ class LegacyTelemetryNode(Node):
         except (TypeError, ValueError):
             return False
 
+    def _now_seconds(self) -> float:
+        return self.get_clock().now().nanoseconds / 1_000_000_000.0
+
+    @staticmethod
+    def _is_fresh(
+        valid: bool,
+        last_update_sec: float | None,
+        timeout_sec: float,
+        now_sec: float,
+    ) -> bool:
+        if not valid or last_update_sec is None:
+            return False
+
+        age_sec = now_sec - last_update_sec
+        return 0.0 <= age_sec <= timeout_sec
+
     def _sensor_combined_callback(self, msg: SensorCombined) -> None:
         acceleration = tuple(msg.accelerometer_m_s2)
         gyro = tuple(msg.gyro_rad)
@@ -192,6 +222,7 @@ class LegacyTelemetryNode(Node):
         try:
             self.snapshot.update_sensor_combined(acceleration, gyro)
             self.sensor_combined_valid = True
+            self.sensor_combined_last_update_sec = self._now_seconds()
         except ValueError as exc:
             self.sensor_combined_valid = False
             self.get_logger().warning(
@@ -213,6 +244,7 @@ class LegacyTelemetryNode(Node):
         try:
             self.snapshot.update_attitude(quaternion)
             self.attitude_valid = True
+            self.attitude_last_update_sec = self._now_seconds()
         except ValueError as exc:
             self.attitude_valid = False
             self.get_logger().warning(
@@ -249,6 +281,7 @@ class LegacyTelemetryNode(Node):
                 satellites_used=msg.satellites_used,
             )
             self.gps_valid = True
+            self.gps_last_update_sec = self._now_seconds()
         except ValueError as exc:
             self.gps_valid = False
             self.get_logger().warning(
@@ -291,6 +324,7 @@ class LegacyTelemetryNode(Node):
                 heading_rad=msg.heading,
             )
             self.local_position_valid = True
+            self.local_position_last_update_sec = self._now_seconds()
         except ValueError as exc:
             self.local_position_valid = False
             self.get_logger().warning(
@@ -323,22 +357,64 @@ class LegacyTelemetryNode(Node):
         self.snapshot.battery_voltage_v = float(msg.voltage_v)
         self.snapshot.battery_current_a = float(msg.current_a)
         self.battery_valid = True
+        self.battery_last_update_sec = self._now_seconds()
 
     def _vehicle_status_callback(self, msg: VehicleStatus) -> None:
         self.snapshot.flight_mode = px4_nav_state_to_legacy_mode(
             msg.nav_state
         )
         self.vehicle_status_valid = True
+        self.vehicle_status_last_update_sec = self._now_seconds()
 
-    def _sensor_data_ready(self) -> bool:
-        return self.gps_valid and self.local_position_valid
+    def _sensor_data_ready(
+        self,
+        now_sec: float | None = None,
+    ) -> bool:
+        if now_sec is None:
+            now_sec = self._now_seconds()
 
-    def _gcs_sensor_ready(self) -> bool:
         return (
-            self._sensor_data_ready()
-            and self.attitude_valid
-            and self.battery_valid
-            and self.vehicle_status_valid
+            self._is_fresh(
+                self.gps_valid,
+                self.gps_last_update_sec,
+                self.GPS_TIMEOUT_SEC,
+                now_sec,
+            )
+            and self._is_fresh(
+                self.local_position_valid,
+                self.local_position_last_update_sec,
+                self.LOCAL_POSITION_TIMEOUT_SEC,
+                now_sec,
+            )
+        )
+
+    def _gcs_sensor_ready(
+        self,
+        now_sec: float | None = None,
+    ) -> bool:
+        if now_sec is None:
+            now_sec = self._now_seconds()
+
+        return (
+            self._sensor_data_ready(now_sec)
+            and self._is_fresh(
+                self.attitude_valid,
+                self.attitude_last_update_sec,
+                self.ATTITUDE_TIMEOUT_SEC,
+                now_sec,
+            )
+            and self._is_fresh(
+                self.battery_valid,
+                self.battery_last_update_sec,
+                self.BATTERY_TIMEOUT_SEC,
+                now_sec,
+            )
+            and self._is_fresh(
+                self.vehicle_status_valid,
+                self.vehicle_status_last_update_sec,
+                self.VEHICLE_STATUS_TIMEOUT_SEC,
+                now_sec,
+            )
         )
 
     def _publish_legacy_topics(self) -> None:
@@ -350,14 +426,16 @@ class LegacyTelemetryNode(Node):
         gcs_stats_msg.data = build_normal_gcs_stats()
         self.gcs_stats_pub.publish(gcs_stats_msg)
 
-        if self._sensor_data_ready():
+        now_sec = self._now_seconds()
+
+        if self._sensor_data_ready(now_sec):
             sensor_data_msg = String()
             sensor_data_msg.data = build_legacy_sensor_data(
                 self.snapshot.legacy_sensor_values()
             )
             self.sensor_data_pub.publish(sensor_data_msg)
 
-        if self._gcs_sensor_ready():
+        if self._gcs_sensor_ready(now_sec):
             gcs_sensor_msg = String()
             gcs_sensor_msg.data = build_gcs_sensor(
                 latitude=self.snapshot.gps_lat_deg,
