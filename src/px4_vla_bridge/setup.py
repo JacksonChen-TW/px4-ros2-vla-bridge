@@ -26,6 +26,8 @@ setup(
             'phase1_bridge = px4_vla_bridge.phase1_bridge:main',
             'legacy_telemetry = '
             'px4_vla_bridge.legacy_telemetry_node:main',
+            'legacy_command = '
+            'px4_vla_bridge.legacy_command_node:main',
         ],
     },
 )
