@@ -36,10 +36,19 @@ class FakePublisher:
 
 class FakeNode:
     _all_finite = staticmethod(LegacyTelemetryNode._all_finite)
+    _sensor_data_ready = LegacyTelemetryNode._sensor_data_ready
+    _gcs_sensor_ready = LegacyTelemetryNode._gcs_sensor_ready
 
     def __init__(self):
         self.snapshot = LegacyTelemetrySnapshot()
         self.logger = FakeLogger()
+
+        self.sensor_combined_valid = False
+        self.attitude_valid = False
+        self.gps_valid = False
+        self.local_position_valid = False
+        self.battery_valid = False
+        self.vehicle_status_valid = False
 
     def get_logger(self):
         return self.logger
@@ -93,6 +102,7 @@ def test_sensor_combined_callback_updates_snapshot():
     assert node.snapshot.raw_gyro_x == pytest.approx(1000.0)
     assert node.snapshot.raw_gyro_y == pytest.approx(0.0)
     assert node.snapshot.raw_gyro_z == pytest.approx(-1000.0)
+    assert node.sensor_combined_valid is True
 
 
 def test_sensor_combined_rejects_non_finite_data():
@@ -106,6 +116,7 @@ def test_sensor_combined_rejects_non_finite_data():
     LegacyTelemetryNode._sensor_combined_callback(node, msg)
 
     assert node.snapshot.raw_accel_x == 123.0
+    assert node.sensor_combined_valid is False
     assert node.logger.warnings
 
 
@@ -124,6 +135,7 @@ def test_attitude_callback_updates_snapshot():
     assert node.snapshot.roll_rad == pytest.approx(0.0)
     assert node.snapshot.pitch_rad == pytest.approx(0.0)
     assert node.snapshot.yaw_rad == pytest.approx(math.pi / 2.0)
+    assert node.attitude_valid is True
 
 
 def test_attitude_callback_rejects_zero_quaternion():
@@ -136,6 +148,7 @@ def test_attitude_callback_rejects_zero_quaternion():
     LegacyTelemetryNode._vehicle_attitude_callback(node, msg)
 
     assert node.snapshot.yaw_rad == 0.75
+    assert node.attitude_valid is False
     assert node.logger.warnings
 
 
@@ -154,6 +167,7 @@ def test_gps_callback_rejects_invalid_fix():
 
     assert node.snapshot.gps_lat_deg == 25.0
     assert node.snapshot.gps_lon_deg == 121.0
+    assert node.gps_valid is False
     assert node.logger.warnings
 
 
@@ -171,6 +185,7 @@ def test_gps_callback_accepts_valid_fix():
     assert node.snapshot.gps_lat_deg == pytest.approx(25.0478)
     assert node.snapshot.gps_lon_deg == pytest.approx(121.5319)
     assert node.snapshot.satellites_used == 12
+    assert node.gps_valid is True
 
 
 def test_local_position_callback_rejects_invalid_estimate():
@@ -188,6 +203,7 @@ def test_local_position_callback_rejects_invalid_estimate():
     LegacyTelemetryNode._vehicle_local_position_callback(node, msg)
 
     assert node.snapshot.local_north_m == 8.0
+    assert node.local_position_valid is False
     assert node.logger.warnings
 
 
@@ -209,6 +225,7 @@ def test_local_position_callback_updates_snapshot():
     assert node.snapshot.local_altitude_m == pytest.approx(3.0)
     assert node.snapshot.relative_altitude_m == pytest.approx(3.0)
     assert node.snapshot.heading_deg == pytest.approx(270.0)
+    assert node.local_position_valid is True
 
 
 def test_battery_callback_rejects_disconnected_battery():
@@ -223,6 +240,7 @@ def test_battery_callback_rejects_disconnected_battery():
     LegacyTelemetryNode._battery_status_callback(node, msg)
 
     assert node.snapshot.battery_voltage_v == 15.0
+    assert node.battery_valid is False
     assert node.logger.warnings
 
 
@@ -238,6 +256,7 @@ def test_battery_callback_updates_snapshot():
 
     assert node.snapshot.battery_voltage_v == pytest.approx(16.4)
     assert node.snapshot.battery_current_a == pytest.approx(3.2)
+    assert node.battery_valid is True
 
 
 def test_vehicle_status_callback_updates_flight_mode():
@@ -248,6 +267,41 @@ def test_vehicle_status_callback_updates_flight_mode():
     LegacyTelemetryNode._vehicle_status_callback(node, msg)
 
     assert node.snapshot.flight_mode == 'GUIDED'
+    assert node.vehicle_status_valid is True
+
+
+def test_readiness_requires_valid_telemetry():
+    node = FakeNode()
+
+    assert node._sensor_data_ready() is False
+    assert node._gcs_sensor_ready() is False
+
+    node.gps_valid = True
+    node.local_position_valid = True
+
+    assert node._sensor_data_ready() is True
+    assert node._gcs_sensor_ready() is False
+
+    node.attitude_valid = True
+    node.battery_valid = True
+    node.vehicle_status_valid = True
+
+    assert node._gcs_sensor_ready() is True
+
+
+def test_publish_before_telemetry_ready_only_publishes_status_topics():
+    node = FakeNode()
+    node.sensor_data_pub = FakePublisher()
+    node.task_name_pub = FakePublisher()
+    node.gcs_sensor_pub = FakePublisher()
+    node.gcs_stats_pub = FakePublisher()
+
+    LegacyTelemetryNode._publish_legacy_topics(node)
+
+    assert len(node.sensor_data_pub.messages) == 0
+    assert len(node.gcs_sensor_pub.messages) == 0
+    assert len(node.task_name_pub.messages) == 1
+    assert len(node.gcs_stats_pub.messages) == 1
 
 
 def test_publish_legacy_topics_builds_all_four_outputs():
@@ -268,6 +322,12 @@ def test_publish_legacy_topics_builds_all_four_outputs():
     node.snapshot.battery_current_a = 2.5
     node.snapshot.satellites_used = 10
     node.snapshot.flight_mode = 'GUIDED'
+
+    node.gps_valid = True
+    node.local_position_valid = True
+    node.attitude_valid = True
+    node.battery_valid = True
+    node.vehicle_status_valid = True
 
     LegacyTelemetryNode._publish_legacy_topics(node)
 

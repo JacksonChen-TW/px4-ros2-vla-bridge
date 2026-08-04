@@ -46,6 +46,13 @@ class LegacyTelemetryNode(Node):
 
         self.snapshot = LegacyTelemetrySnapshot()
 
+        self.sensor_combined_valid = False
+        self.attitude_valid = False
+        self.gps_valid = False
+        self.local_position_valid = False
+        self.battery_valid = False
+        self.vehicle_status_valid = False
+
         px4_qos = QoSProfile(
             reliability=ReliabilityPolicy.BEST_EFFORT,
             durability=DurabilityPolicy.TRANSIENT_LOCAL,
@@ -175,6 +182,7 @@ class LegacyTelemetryNode(Node):
         gyro = tuple(msg.gyro_rad)
 
         if not self._all_finite(acceleration + gyro):
+            self.sensor_combined_valid = False
             self.get_logger().warning(
                 'Ignored non-finite SensorCombined data.',
                 throttle_duration_sec=5.0,
@@ -183,7 +191,9 @@ class LegacyTelemetryNode(Node):
 
         try:
             self.snapshot.update_sensor_combined(acceleration, gyro)
+            self.sensor_combined_valid = True
         except ValueError as exc:
+            self.sensor_combined_valid = False
             self.get_logger().warning(
                 f'Ignored invalid SensorCombined data: {exc}',
                 throttle_duration_sec=5.0,
@@ -193,6 +203,7 @@ class LegacyTelemetryNode(Node):
         quaternion = tuple(msg.q)
 
         if not self._all_finite(quaternion):
+            self.attitude_valid = False
             self.get_logger().warning(
                 'Ignored non-finite VehicleAttitude quaternion.',
                 throttle_duration_sec=5.0,
@@ -201,7 +212,9 @@ class LegacyTelemetryNode(Node):
 
         try:
             self.snapshot.update_attitude(quaternion)
+            self.attitude_valid = True
         except ValueError as exc:
+            self.attitude_valid = False
             self.get_logger().warning(
                 f'Ignored invalid VehicleAttitude data: {exc}',
                 throttle_duration_sec=5.0,
@@ -209,6 +222,7 @@ class LegacyTelemetryNode(Node):
 
     def _sensor_gps_callback(self, msg: SensorGps) -> None:
         if int(msg.fix_type) < 2:
+            self.gps_valid = False
             self.get_logger().warning(
                 'Ignored SensorGps data without a valid position fix.',
                 throttle_duration_sec=5.0,
@@ -221,6 +235,7 @@ class LegacyTelemetryNode(Node):
         )
 
         if not self._all_finite(values):
+            self.gps_valid = False
             self.get_logger().warning(
                 'Ignored non-finite SensorGps position.',
                 throttle_duration_sec=5.0,
@@ -233,7 +248,9 @@ class LegacyTelemetryNode(Node):
                 longitude_deg=msg.longitude_deg,
                 satellites_used=msg.satellites_used,
             )
+            self.gps_valid = True
         except ValueError as exc:
+            self.gps_valid = False
             self.get_logger().warning(
                 f'Ignored invalid SensorGps data: {exc}',
                 throttle_duration_sec=5.0,
@@ -244,6 +261,7 @@ class LegacyTelemetryNode(Node):
         msg: VehicleLocalPosition,
     ) -> None:
         if not msg.xy_valid or not msg.z_valid:
+            self.local_position_valid = False
             self.get_logger().warning(
                 'Ignored invalid VehicleLocalPosition estimate.',
                 throttle_duration_sec=5.0,
@@ -258,6 +276,7 @@ class LegacyTelemetryNode(Node):
         )
 
         if not self._all_finite(values):
+            self.local_position_valid = False
             self.get_logger().warning(
                 'Ignored non-finite VehicleLocalPosition data.',
                 throttle_duration_sec=5.0,
@@ -271,7 +290,9 @@ class LegacyTelemetryNode(Node):
                 down_m=msg.z,
                 heading_rad=msg.heading,
             )
+            self.local_position_valid = True
         except ValueError as exc:
+            self.local_position_valid = False
             self.get_logger().warning(
                 f'Ignored invalid VehicleLocalPosition data: {exc}',
                 throttle_duration_sec=5.0,
@@ -279,6 +300,7 @@ class LegacyTelemetryNode(Node):
 
     def _battery_status_callback(self, msg: BatteryStatus) -> None:
         if not msg.connected:
+            self.battery_valid = False
             self.get_logger().warning(
                 'Ignored disconnected BatteryStatus data.',
                 throttle_duration_sec=5.0,
@@ -291,6 +313,7 @@ class LegacyTelemetryNode(Node):
         )
 
         if not self._all_finite(values):
+            self.battery_valid = False
             self.get_logger().warning(
                 'Ignored non-finite BatteryStatus data.',
                 throttle_duration_sec=5.0,
@@ -299,41 +322,56 @@ class LegacyTelemetryNode(Node):
 
         self.snapshot.battery_voltage_v = float(msg.voltage_v)
         self.snapshot.battery_current_a = float(msg.current_a)
+        self.battery_valid = True
 
     def _vehicle_status_callback(self, msg: VehicleStatus) -> None:
         self.snapshot.flight_mode = px4_nav_state_to_legacy_mode(
             msg.nav_state
         )
+        self.vehicle_status_valid = True
+
+    def _sensor_data_ready(self) -> bool:
+        return self.gps_valid and self.local_position_valid
+
+    def _gcs_sensor_ready(self) -> bool:
+        return (
+            self._sensor_data_ready()
+            and self.attitude_valid
+            and self.battery_valid
+            and self.vehicle_status_valid
+        )
 
     def _publish_legacy_topics(self) -> None:
-        sensor_data_msg = String()
-        sensor_data_msg.data = build_legacy_sensor_data(
-            self.snapshot.legacy_sensor_values()
-        )
-        self.sensor_data_pub.publish(sensor_data_msg)
-
         task_name_msg = String()
         task_name_msg.data = LEGACY_TASK_NAME
         self.task_name_pub.publish(task_name_msg)
 
-        gcs_sensor_msg = String()
-        gcs_sensor_msg.data = build_gcs_sensor(
-            latitude=self.snapshot.gps_lat_deg,
-            longitude=self.snapshot.gps_lon_deg,
-            altitude_m=self.snapshot.relative_altitude_m,
-            satellites=self.snapshot.satellites_used,
-            voltage_v=self.snapshot.battery_voltage_v,
-            current_a=self.snapshot.battery_current_a,
-            roll_rad=self.snapshot.roll_rad,
-            pitch_rad=self.snapshot.pitch_rad,
-            yaw_rad=self.snapshot.yaw_rad,
-            flight_mode=self.snapshot.flight_mode,
-        )
-        self.gcs_sensor_pub.publish(gcs_sensor_msg)
-
         gcs_stats_msg = String()
         gcs_stats_msg.data = build_normal_gcs_stats()
         self.gcs_stats_pub.publish(gcs_stats_msg)
+
+        if self._sensor_data_ready():
+            sensor_data_msg = String()
+            sensor_data_msg.data = build_legacy_sensor_data(
+                self.snapshot.legacy_sensor_values()
+            )
+            self.sensor_data_pub.publish(sensor_data_msg)
+
+        if self._gcs_sensor_ready():
+            gcs_sensor_msg = String()
+            gcs_sensor_msg.data = build_gcs_sensor(
+                latitude=self.snapshot.gps_lat_deg,
+                longitude=self.snapshot.gps_lon_deg,
+                altitude_m=self.snapshot.relative_altitude_m,
+                satellites=self.snapshot.satellites_used,
+                voltage_v=self.snapshot.battery_voltage_v,
+                current_a=self.snapshot.battery_current_a,
+                roll_rad=self.snapshot.roll_rad,
+                pitch_rad=self.snapshot.pitch_rad,
+                yaw_rad=self.snapshot.yaw_rad,
+                flight_mode=self.snapshot.flight_mode,
+            )
+            self.gcs_sensor_pub.publish(gcs_sensor_msg)
 
 
 def main(args=None) -> None:
