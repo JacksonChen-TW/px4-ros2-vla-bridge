@@ -31,6 +31,12 @@ from std_srvs.srv import Trigger
 
 from px4_vla_bridge.phase1_state import Phase1State, StabilityGate
 from px4_vla_bridge.start_gate import StartGateInput, evaluate_start_gate
+from px4_vla_bridge.waypoint import (
+    WaypointSample,
+    WaypointTarget,
+    calculate_forward_waypoint,
+    waypoint_arrival_condition,
+)
 
 
 class PX4VLAPhase1Bridge(Node):
@@ -43,6 +49,8 @@ class PX4VLAPhase1Bridge(Node):
         Phase1State.ARMED_TEST,
         Phase1State.TAKEOFF,
         Phase1State.HOVER,
+        Phase1State.MOVE_TO_POINT,
+        Phase1State.HOVER_AT_POINT,
     }
 
     PILOT_TAKEOVER_STATES = {
@@ -155,8 +163,14 @@ class PX4VLAPhase1Bridge(Node):
         self.origin_x: Optional[float] = None
         self.origin_y: Optional[float] = None
         self.origin_z: Optional[float] = None
+
+        self.target_x: Optional[float] = None
+        self.target_y: Optional[float] = None
         self.target_z: Optional[float] = None
         self.target_yaw = 0.0
+
+        self.setpoint_x: Optional[float] = None
+        self.setpoint_y: Optional[float] = None
 
         self.prestream_cycles = 0
         self.last_command_sent_at = 0.0
@@ -173,6 +187,18 @@ class PX4VLAPhase1Bridge(Node):
             ),
         )
         self.takeoff_stability = StabilityGate(takeoff_stable_cycles)
+
+        waypoint_stable_cycles = max(
+            1,
+            int(
+                math.ceil(
+                    self.move_stable_time_sec * self.control_rate_hz
+                )
+            ),
+        )
+        self.waypoint_stability = StabilityGate(
+            waypoint_stable_cycles
+        )
 
         finished_stable_cycles = max(
             1,
@@ -215,6 +241,20 @@ class PX4VLAPhase1Bridge(Node):
         self.declare_parameter('altitude_tolerance_m', 0.25)
         self.declare_parameter('vertical_speed_tolerance_mps', 0.30)
         self.declare_parameter('hover_stable_time_sec', 1.5)
+
+        self.declare_parameter('initial_hover_sec', 2.0)
+        self.declare_parameter('move_forward_m', 3.0)
+        self.declare_parameter('move_timeout_sec', 30.0)
+        self.declare_parameter('horizontal_tolerance_m', 0.30)
+        self.declare_parameter('move_vertical_tolerance_m', 0.30)
+        self.declare_parameter(
+            'horizontal_speed_tolerance_mps',
+            0.40,
+        )
+        self.declare_parameter('move_stable_time_sec', 1.5)
+        self.declare_parameter('hover_at_point_sec', 3.0)
+        self.declare_parameter('max_horizontal_distance_m', 5.0)
+
         self.declare_parameter('auto_start', False)
         self.declare_parameter('auto_land_after_sec', 3.0)
         self.declare_parameter('auto_disarm_after_landing', True)
@@ -249,6 +289,27 @@ class PX4VLAPhase1Bridge(Node):
             value('vertical_speed_tolerance_mps')
         )
         self.hover_stable_time_sec = float(value('hover_stable_time_sec'))
+
+        self.initial_hover_sec = float(value('initial_hover_sec'))
+        self.move_forward_m = float(value('move_forward_m'))
+        self.move_timeout_sec = float(value('move_timeout_sec'))
+        self.horizontal_tolerance_m = float(
+            value('horizontal_tolerance_m')
+        )
+        self.move_vertical_tolerance_m = float(
+            value('move_vertical_tolerance_m')
+        )
+        self.horizontal_speed_tolerance_mps = float(
+            value('horizontal_speed_tolerance_mps')
+        )
+        self.move_stable_time_sec = float(
+            value('move_stable_time_sec')
+        )
+        self.hover_at_point_sec = float(value('hover_at_point_sec'))
+        self.max_horizontal_distance_m = float(
+            value('max_horizontal_distance_m')
+        )
+
         self.auto_start = bool(value('auto_start'))
         self.auto_land_after_sec = float(value('auto_land_after_sec'))
         self.auto_disarm_after_landing = bool(
@@ -280,10 +341,31 @@ class PX4VLAPhase1Bridge(Node):
             'altitude_tolerance_m': self.altitude_tolerance_m,
             'vertical_speed_tolerance_mps': self.vertical_speed_tolerance_mps,
             'hover_stable_time_sec': self.hover_stable_time_sec,
+            'initial_hover_sec': self.initial_hover_sec,
+            'move_forward_m': self.move_forward_m,
+            'move_timeout_sec': self.move_timeout_sec,
+            'horizontal_tolerance_m': self.horizontal_tolerance_m,
+            'move_vertical_tolerance_m': (
+                self.move_vertical_tolerance_m
+            ),
+            'horizontal_speed_tolerance_mps': (
+                self.horizontal_speed_tolerance_mps
+            ),
+            'move_stable_time_sec': self.move_stable_time_sec,
+            'hover_at_point_sec': self.hover_at_point_sec,
+            'max_horizontal_distance_m': (
+                self.max_horizontal_distance_m
+            ),
         }
         for name, number in positive.items():
             if number <= 0.0:
                 raise ValueError(f'{name} must be greater than zero')
+
+        if self.move_forward_m > self.max_horizontal_distance_m:
+            raise ValueError(
+                'move_forward_m must not exceed '
+                'max_horizontal_distance_m'
+            )
 
     def _px4_topic(self, suffix: str) -> str:
         return f'{self.px4_topic_prefix}/{suffix}'
@@ -487,6 +569,7 @@ class PX4VLAPhase1Bridge(Node):
             response.message = 'Sequence cancelled; vehicle was not armed.'
             return response
 
+        self._capture_current_horizontal_hold()
         self._transition(Phase1State.LANDING, 'Land requested by ROS service.')
         response.success = True
         response.message = 'PX4 land mode requested.'
@@ -533,11 +616,31 @@ class PX4VLAPhase1Bridge(Node):
         self.origin_x = float(self.local_position.x)
         self.origin_y = float(self.local_position.y)
         self.origin_z = float(self.local_position.z)
-        self.target_z = self.origin_z - self.takeoff_height_m
+
         heading = float(self.local_position.heading)
         self.target_yaw = heading if math.isfinite(heading) else 0.0
+
+        waypoint = calculate_forward_waypoint(
+            origin_x=self.origin_x,
+            origin_y=self.origin_y,
+            origin_z=self.origin_z,
+            yaw_rad=self.target_yaw,
+            forward_distance_m=self.move_forward_m,
+            takeoff_height_m=self.takeoff_height_m,
+            max_horizontal_distance_m=(
+                self.max_horizontal_distance_m
+            ),
+        )
+        self.target_x = waypoint.x
+        self.target_y = waypoint.y
+        self.target_z = waypoint.z
+
+        self.setpoint_x = self.origin_x
+        self.setpoint_y = self.origin_y
+
         self.prestream_cycles = 0
         self.takeoff_stability.reset()
+        self.waypoint_stability.reset()
         self.hover_started_at = None
         self.last_command_sent_at = 0.0
         self._transition(
@@ -552,10 +655,17 @@ class PX4VLAPhase1Bridge(Node):
         self.origin_x = None
         self.origin_y = None
         self.origin_z = None
+
+        self.target_x = None
+        self.target_y = None
         self.target_z = None
+        self.setpoint_x = None
+        self.setpoint_y = None
+
         self.hover_started_at = None
         self.prestream_cycles = 0
         self.takeoff_stability.reset()
+        self.waypoint_stability.reset()
         self.finished_ready_stability.reset()
         self.last_command_sent_at = 0.0
         self.arm_test_mode = False
@@ -835,17 +945,63 @@ class PX4VLAPhase1Bridge(Node):
 
         elif self.state == Phase1State.HOVER:
             if not self._is_armed():
-                self._enter_error('Vehicle disarmed unexpectedly while hovering.')
+                self._enter_error(
+                    'Vehicle disarmed unexpectedly while hovering.'
+                )
             elif not self._is_offboard():
-                self._handle_offboard_exit('hover')
+                self._handle_offboard_exit('initial hover')
             elif (
-                self.auto_land_after_sec > 0.0
-                and self.hover_started_at is not None
-                and now - self.hover_started_at >= self.auto_land_after_sec
+                self.hover_started_at is not None
+                and now - self.hover_started_at
+                >= self.initial_hover_sec
+            ):
+                self.setpoint_x = self.target_x
+                self.setpoint_y = self.target_y
+                self.waypoint_stability.reset()
+                self._transition(
+                    Phase1State.MOVE_TO_POINT,
+                    (
+                        'Initial hover completed; moving to the '
+                        'forward waypoint.'
+                    ),
+                )
+
+        elif self.state == Phase1State.MOVE_TO_POINT:
+            if not self._is_armed():
+                self._enter_error(
+                    'Vehicle disarmed unexpectedly while moving.'
+                )
+            elif not self._is_offboard():
+                self._handle_offboard_exit('move to point')
+            elif self._state_age(now) > self.move_timeout_sec:
+                self._capture_current_horizontal_hold()
+                self._enter_error(
+                    'Forward waypoint was not reached within the timeout.'
+                )
+            elif self._waypoint_is_stable():
+                self.hover_started_at = now
+                self._transition(
+                    Phase1State.HOVER_AT_POINT,
+                    (
+                        'Forward waypoint reached and position is stable.'
+                    ),
+                )
+
+        elif self.state == Phase1State.HOVER_AT_POINT:
+            if not self._is_armed():
+                self._enter_error(
+                    'Vehicle disarmed unexpectedly at the waypoint.'
+                )
+            elif not self._is_offboard():
+                self._handle_offboard_exit('waypoint hover')
+            elif (
+                self.hover_started_at is not None
+                and now - self.hover_started_at
+                >= self.hover_at_point_sec
             ):
                 self._transition(
                     Phase1State.LANDING,
-                    'Automatic hover duration completed.',
+                    'Waypoint hover completed; requesting landing.',
                 )
 
     def _handle_offboard_exit(self, flight_phase: str) -> None:
@@ -998,13 +1154,21 @@ class PX4VLAPhase1Bridge(Node):
         self.offboard_mode_pub.publish(msg)
 
     def _publish_position_setpoint(self) -> None:
-        if None in (self.origin_x, self.origin_y, self.origin_z, self.target_z):
+        required = (
+            self.origin_z,
+            self.target_z,
+            self.setpoint_x,
+            self.setpoint_y,
+        )
+        if any(value is None for value in required):
             return
 
         z_setpoint = self.origin_z
         if self.state in {
             Phase1State.TAKEOFF,
             Phase1State.HOVER,
+            Phase1State.MOVE_TO_POINT,
+            Phase1State.HOVER_AT_POINT,
             Phase1State.LANDING,
             Phase1State.ERROR,
         }:
@@ -1014,8 +1178,8 @@ class PX4VLAPhase1Bridge(Node):
         msg = TrajectorySetpoint()
         msg.timestamp = self._now_us()
         msg.position = [
-            float(self.origin_x),
-            float(self.origin_y),
+            float(self.setpoint_x),
+            float(self.setpoint_y),
             float(z_setpoint),
         ]
         msg.velocity = [nan, nan, nan]
@@ -1053,6 +1217,53 @@ class PX4VLAPhase1Bridge(Node):
         msg.from_external = True
         self.vehicle_command_pub.publish(msg)
         self.last_command_sent_at = time.monotonic()
+
+    def _capture_current_horizontal_hold(self) -> None:
+        if self.local_position is None:
+            return
+
+        x = float(self.local_position.x)
+        y = float(self.local_position.y)
+        if math.isfinite(x) and math.isfinite(y):
+            self.setpoint_x = x
+            self.setpoint_y = y
+
+    def _waypoint_is_stable(self) -> bool:
+        if (
+            self.local_position is None
+            or self.target_x is None
+            or self.target_y is None
+            or self.target_z is None
+        ):
+            return self.waypoint_stability.update(False)
+
+        sample = WaypointSample(
+            x=float(self.local_position.x),
+            y=float(self.local_position.y),
+            z=float(self.local_position.z),
+            vx=float(self.local_position.vx),
+            vy=float(self.local_position.vy),
+            vz=float(self.local_position.vz),
+        )
+        target = WaypointTarget(
+            x=float(self.target_x),
+            y=float(self.target_y),
+            z=float(self.target_z),
+            yaw=float(self.target_yaw),
+        )
+        arrived = waypoint_arrival_condition(
+            sample=sample,
+            target=target,
+            horizontal_tolerance_m=self.horizontal_tolerance_m,
+            vertical_tolerance_m=self.move_vertical_tolerance_m,
+            horizontal_speed_tolerance_mps=(
+                self.horizontal_speed_tolerance_mps
+            ),
+            vertical_speed_tolerance_mps=(
+                self.vertical_speed_tolerance_mps
+            ),
+        )
+        return self.waypoint_stability.update(arrived)
 
     def _takeoff_is_stable(self) -> bool:
         if self.local_position is None or self.target_z is None:
@@ -1228,6 +1439,17 @@ class PX4VLAPhase1Bridge(Node):
                 'x': self.origin_x,
                 'y': self.origin_y,
                 'z': self.origin_z,
+            },
+            'target_ned_m': {
+                'x': self.target_x,
+                'y': self.target_y,
+                'z': self.target_z,
+                'yaw': self.target_yaw,
+            },
+            'commanded_ned_m': {
+                'x': self.setpoint_x,
+                'y': self.setpoint_y,
+                'z': self.target_z,
             },
             'target_z_ned_m': self.target_z,
             'takeoff_height_m': self.takeoff_height_m,

@@ -5,7 +5,7 @@ px4_vla_phase1:
 
     # Positive altitude above the captured takeoff point.
     # PX4 local coordinates are NED, so the code converts this to a lower z.
-    takeoff_height_m: 1.0
+    takeoff_height_m: 3.0
 
     # Offboard heartbeat and setpoint frequency.
     control_rate_hz: 10.0
@@ -30,11 +30,22 @@ px4_vla_phase1:
     vertical_speed_tolerance_mps: 0.30
     hover_stable_time_sec: 1.5
 
-    # Keep false for the first SITL tests. Start via the ROS service.
+    # Forward waypoint mission after takeoff.
+    initial_hover_sec: 2.0
+    move_forward_m: 3.0
+    move_timeout_sec: 30.0
+    horizontal_tolerance_m: 0.30
+    move_vertical_tolerance_m: 0.30
+    horizontal_speed_tolerance_mps: 0.40
+    move_stable_time_sec: 1.5
+    hover_at_point_sec: 3.0
+    max_horizontal_distance_m: 5.0
+
+    # Keep false. Start each mission via the ROS service.
     auto_start: false
 
-    # Initial flight: hover for 3 seconds, then request landing.
-    # Set to zero only when manual /land control is desired.
+    # Legacy Phase 1 parameter retained for configuration compatibility.
+    # The waypoint mission now lands after hover_at_point_sec.
     auto_land_after_sec: 3.0
 
     # Request a normal PX4 disarm after landed is stable.
