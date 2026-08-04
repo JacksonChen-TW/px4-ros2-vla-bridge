@@ -163,10 +163,29 @@ class PX4VLAPhase1Bridge(Node):
         self.last_status_publish_at = 0.0
         self.hover_started_at: Optional[float] = None
         self.landed_since: Optional[float] = None
-        stable_cycles = max(
-            1, int(math.ceil(self.hover_stable_time_sec * self.control_rate_hz))
+
+        takeoff_stable_cycles = max(
+            1,
+            int(
+                math.ceil(
+                    self.hover_stable_time_sec * self.control_rate_hz
+                )
+            ),
         )
-        self.takeoff_stability = StabilityGate(stable_cycles)
+        self.takeoff_stability = StabilityGate(takeoff_stable_cycles)
+
+        finished_stable_cycles = max(
+            1,
+            int(
+                math.ceil(
+                    self.finished_to_ready_delay_sec
+                    * self.control_rate_hz
+                )
+            ),
+        )
+        self.finished_ready_stability = StabilityGate(
+            finished_stable_cycles
+        )
 
         self.control_timer = self.create_timer(
             1.0 / self.control_rate_hz,
@@ -192,6 +211,7 @@ class PX4VLAPhase1Bridge(Node):
         self.declare_parameter('takeoff_timeout_sec', 35.0)
         self.declare_parameter('landing_timeout_sec', 60.0)
         self.declare_parameter('reset_hold_timeout_sec', 8.0)
+        self.declare_parameter('finished_to_ready_delay_sec', 3.0)
         self.declare_parameter('altitude_tolerance_m', 0.25)
         self.declare_parameter('vertical_speed_tolerance_mps', 0.30)
         self.declare_parameter('hover_stable_time_sec', 1.5)
@@ -221,6 +241,9 @@ class PX4VLAPhase1Bridge(Node):
         self.takeoff_timeout_sec = float(value('takeoff_timeout_sec'))
         self.landing_timeout_sec = float(value('landing_timeout_sec'))
         self.reset_hold_timeout_sec = float(value('reset_hold_timeout_sec'))
+        self.finished_to_ready_delay_sec = float(
+            value('finished_to_ready_delay_sec')
+        )
         self.altitude_tolerance_m = float(value('altitude_tolerance_m'))
         self.vertical_speed_tolerance_mps = float(
             value('vertical_speed_tolerance_mps')
@@ -251,6 +274,9 @@ class PX4VLAPhase1Bridge(Node):
             'takeoff_timeout_sec': self.takeoff_timeout_sec,
             'landing_timeout_sec': self.landing_timeout_sec,
             'reset_hold_timeout_sec': self.reset_hold_timeout_sec,
+            'finished_to_ready_delay_sec': (
+                self.finished_to_ready_delay_sec
+            ),
             'altitude_tolerance_m': self.altitude_tolerance_m,
             'vertical_speed_tolerance_mps': self.vertical_speed_tolerance_mps,
             'hover_stable_time_sec': self.hover_stable_time_sec,
@@ -530,6 +556,7 @@ class PX4VLAPhase1Bridge(Node):
         self.hover_started_at = None
         self.prestream_cycles = 0
         self.takeoff_stability.reset()
+        self.finished_ready_stability.reset()
         self.last_command_sent_at = 0.0
         self.arm_test_mode = False
 
@@ -580,6 +607,9 @@ class PX4VLAPhase1Bridge(Node):
 
         elif self.state == Phase1State.LANDING:
             self._run_landing(now)
+
+        elif self.state == Phase1State.FINISHED:
+            self._run_finished(now)
 
         elif self.state == Phase1State.ERROR:
             self._run_error_failsafe(now)
@@ -888,6 +918,41 @@ class PX4VLAPhase1Bridge(Node):
         ):
             self._send_vehicle_command(VehicleCommand.VEHICLE_CMD_NAV_LAND)
             self.get_logger().info('Land command sent.')
+
+    def _run_finished(self, now: float) -> None:
+        vehicle_safe = bool(
+            not self._telemetry_stale(now)
+            and self._telemetry_ready()
+            and not self._land_telemetry_stale(now)
+            and self.vehicle_status is not None
+            and not self.vehicle_status.failsafe
+            and not self._is_armed()
+            and self._is_landed()
+            and self._is_at_rest()
+        )
+
+        if not self.finished_ready_stability.update(vehicle_safe):
+            return
+
+        self._clear_flight_plan()
+
+        if self._is_offboard():
+            self._transition(
+                Phase1State.RESETTING_HOLD,
+                (
+                    'Finished vehicle is safely disarmed and landed; '
+                    'switching PX4 from Offboard to Hold before READY.'
+                ),
+            )
+            return
+
+        self._transition(
+            Phase1State.READY,
+            (
+                'Finished vehicle remained disarmed, landed, at rest, '
+                'failsafe-free, and telemetry-valid; ready for next task.'
+            ),
+        )
 
     def _run_error_failsafe(self, now: float) -> None:
         if not self._is_armed():
