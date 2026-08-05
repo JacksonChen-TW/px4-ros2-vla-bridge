@@ -1,9 +1,12 @@
+from pathlib import Path
+
 """Tests for the read-only legacy telemetry ROS node."""
 
 import json
 import math
 
 import pytest
+from std_msgs.msg import String
 from px4_msgs.msg import (
     BatteryStatus,
     SensorCombined,
@@ -49,11 +52,15 @@ class FakeNode:
     VEHICLE_STATUS_TIMEOUT_SEC = (
         LegacyTelemetryNode.VEHICLE_STATUS_TIMEOUT_SEC
     )
+    COMMAND_STATUS_TIMEOUT_SEC = (
+        LegacyTelemetryNode.COMMAND_STATUS_TIMEOUT_SEC
+    )
 
     _all_finite = staticmethod(LegacyTelemetryNode._all_finite)
     _is_fresh = staticmethod(LegacyTelemetryNode._is_fresh)
     _sensor_data_ready = LegacyTelemetryNode._sensor_data_ready
     _gcs_sensor_ready = LegacyTelemetryNode._gcs_sensor_ready
+    _command_is_fresh = LegacyTelemetryNode._command_is_fresh
 
     def __init__(self):
         self.snapshot = LegacyTelemetrySnapshot()
@@ -66,6 +73,10 @@ class FakeNode:
         self.local_position_valid = False
         self.battery_valid = False
         self.vehicle_status_valid = False
+
+        self.command_status_valid = False
+        self.command_action_fresh = False
+        self.command_status_last_update_sec = None
 
         self.sensor_combined_last_update_sec = None
         self.attitude_last_update_sec = None
@@ -440,6 +451,10 @@ def test_publish_legacy_topics_builds_all_four_outputs():
     node.battery_last_update_sec = 100.0
     node.vehicle_status_last_update_sec = 100.0
 
+    node.command_status_valid = True
+    node.command_action_fresh = True
+    node.command_status_last_update_sec = 100.0
+
     LegacyTelemetryNode._publish_legacy_topics(node)
 
     assert len(node.sensor_data_pub.messages) == 1
@@ -480,11 +495,97 @@ def test_publish_legacy_topics_builds_all_four_outputs():
 
 def test_source_contains_no_px4_input_topic():
     source_path = (
-        'src/px4_vla_bridge/px4_vla_bridge/'
-        'legacy_telemetry_node.py'
+        Path(__file__).resolve().parents[1]
+        / 'px4_vla_bridge'
+        / 'legacy_telemetry_node.py'
     )
-
-    with open(source_path, encoding='utf-8') as source_file:
-        source = source_file.read()
+    source = source_path.read_text(encoding='utf-8')
 
     assert '/fmu/in' not in source
+
+def test_command_status_callback_accepts_fresh_action():
+    node = FakeNode()
+    msg = String()
+    msg.data = json.dumps({
+        'action_fresh': True,
+        'action_state': 'FRESH',
+    })
+
+    LegacyTelemetryNode._command_status_callback(node, msg)
+
+    assert node.command_status_valid is True
+    assert node.command_action_fresh is True
+    assert node.command_status_last_update_sec == pytest.approx(100.0)
+    assert node._command_is_fresh(100.0) is True
+
+
+@pytest.mark.parametrize(
+    'payload',
+    [
+        'not-json',
+        '[]',
+        '{"action_state": "FRESH"}',
+        '{"action_fresh": 1}',
+        '{"action_fresh": "true"}',
+    ],
+)
+def test_command_status_callback_rejects_invalid_payload(payload):
+    node = FakeNode()
+    msg = String()
+    msg.data = payload
+
+    LegacyTelemetryNode._command_status_callback(node, msg)
+
+    assert node.command_status_valid is False
+    assert node.command_action_fresh is False
+    assert node.logger.warnings
+
+
+def test_command_status_freshness_expires():
+    node = FakeNode()
+    node.command_status_valid = True
+    node.command_action_fresh = True
+    node.command_status_last_update_sec = 100.0
+
+    assert node._command_is_fresh(102.0) is True
+    assert node._command_is_fresh(102.001) is False
+
+
+def test_gcs_stats_reports_timeout_before_command_status():
+    node = FakeNode()
+    node.sensor_data_pub = FakePublisher()
+    node.task_name_pub = FakePublisher()
+    node.gcs_sensor_pub = FakePublisher()
+    node.gcs_stats_pub = FakePublisher()
+
+    LegacyTelemetryNode._publish_legacy_topics(node)
+
+    payload = json.loads(node.gcs_stats_pub.messages[0].data)
+    assert payload == {
+        'status': {
+            'code': 501,
+            'des': 'VLA does not send any command.',
+        }
+    }
+
+
+def test_gcs_stats_reports_normal_for_fresh_action():
+    node = FakeNode()
+    node.sensor_data_pub = FakePublisher()
+    node.task_name_pub = FakePublisher()
+    node.gcs_sensor_pub = FakePublisher()
+    node.gcs_stats_pub = FakePublisher()
+
+    node.command_status_valid = True
+    node.command_action_fresh = True
+    node.command_status_last_update_sec = 100.0
+
+    LegacyTelemetryNode._publish_legacy_topics(node)
+
+    payload = json.loads(node.gcs_stats_pub.messages[0].data)
+    assert payload == {
+        'status': {
+            'code': 500,
+            'des': 'Normal',
+        }
+    }

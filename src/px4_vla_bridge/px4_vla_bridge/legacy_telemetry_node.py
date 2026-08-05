@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 
 import rclpy
@@ -29,6 +30,7 @@ from px4_vla_bridge.legacy_schema import (
     build_gcs_sensor,
     build_legacy_sensor_data,
     build_normal_gcs_stats,
+    build_vla_timeout_gcs_stats,
 )
 from px4_vla_bridge.legacy_telemetry import (
     LegacyTelemetrySnapshot,
@@ -47,6 +49,7 @@ class LegacyTelemetryNode(Node):
     LOCAL_POSITION_TIMEOUT_SEC = 0.5
     BATTERY_TIMEOUT_SEC = 2.0
     VEHICLE_STATUS_TIMEOUT_SEC = 2.0
+    COMMAND_STATUS_TIMEOUT_SEC = 2.0
 
     def __init__(self) -> None:
         super().__init__('legacy_telemetry')
@@ -59,6 +62,10 @@ class LegacyTelemetryNode(Node):
         self.local_position_valid = False
         self.battery_valid = False
         self.vehicle_status_valid = False
+
+        self.command_status_valid = False
+        self.command_action_fresh = False
+        self.command_status_last_update_sec = None
 
         self.sensor_combined_last_update_sec = None
         self.attitude_last_update_sec = None
@@ -155,6 +162,12 @@ class LegacyTelemetryNode(Node):
             ),
             self._vehicle_status_callback,
             px4_qos,
+        )
+        self.create_subscription(
+            String,
+            '/px4_vla/legacy_command/status',
+            self._command_status_callback,
+            legacy_qos,
         )
 
         self.publish_timer = self.create_timer(
@@ -417,16 +430,69 @@ class LegacyTelemetryNode(Node):
             )
         )
 
+    def _command_status_callback(self, msg: String) -> None:
+        try:
+            payload = json.loads(msg.data)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            self.command_status_valid = False
+            self.command_action_fresh = False
+            self.get_logger().warning(
+                'Ignored malformed legacy command status JSON.'
+            )
+            return
+
+        if not isinstance(payload, dict):
+            self.command_status_valid = False
+            self.command_action_fresh = False
+            self.get_logger().warning(
+                'Ignored legacy command status that is not an object.'
+            )
+            return
+
+        action_fresh = payload.get('action_fresh')
+        if not isinstance(action_fresh, bool):
+            self.command_status_valid = False
+            self.command_action_fresh = False
+            self.get_logger().warning(
+                'Ignored legacy command status without Boolean '
+                'action_fresh.'
+            )
+            return
+
+        self.command_status_valid = True
+        self.command_action_fresh = action_fresh
+        self.command_status_last_update_sec = self._now_seconds()
+
+    def _command_is_fresh(
+        self,
+        now_sec: float | None = None,
+    ) -> bool:
+        if now_sec is None:
+            now_sec = self._now_seconds()
+
+        return (
+            self.command_action_fresh
+            and self._is_fresh(
+                self.command_status_valid,
+                self.command_status_last_update_sec,
+                self.COMMAND_STATUS_TIMEOUT_SEC,
+                now_sec,
+            )
+        )
+
     def _publish_legacy_topics(self) -> None:
+        now_sec = self._now_seconds()
+
         task_name_msg = String()
         task_name_msg.data = LEGACY_TASK_NAME
         self.task_name_pub.publish(task_name_msg)
 
         gcs_stats_msg = String()
-        gcs_stats_msg.data = build_normal_gcs_stats()
+        if self._command_is_fresh(now_sec):
+            gcs_stats_msg.data = build_normal_gcs_stats()
+        else:
+            gcs_stats_msg.data = build_vla_timeout_gcs_stats()
         self.gcs_stats_pub.publish(gcs_stats_msg)
-
-        now_sec = self._now_seconds()
 
         if self._sensor_data_ready(now_sec):
             sensor_data_msg = String()
