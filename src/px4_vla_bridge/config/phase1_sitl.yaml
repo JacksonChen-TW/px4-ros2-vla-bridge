@@ -1,0 +1,60 @@
+px4_vla_phase1:
+  ros__parameters:
+    # Default PX4 uXRCE-DDS topic root for a single vehicle.
+    px4_topic_prefix: /px4_1/fmu
+
+    # Positive altitude above the captured takeoff point.
+    # PX4 local coordinates are NED, so the code converts this to a lower z.
+    takeoff_height_m: 3.0
+
+    # Offboard heartbeat and setpoint frequency.
+    control_rate_hz: 10.0
+    prestream_duration_sec: 2.0
+
+    # Command and telemetry safety timing.
+    command_retry_sec: 1.0
+    telemetry_timeout_sec: 1.5
+
+    # VehicleLandDetected is normally published near 1 Hz, so it needs
+    # a separate timeout with sufficient scheduling and packet-loss margin.
+    land_telemetry_timeout_sec: 3.0
+
+    offboard_timeout_sec: 12.0
+    arm_timeout_sec: 12.0
+    takeoff_timeout_sec: 35.0
+    landing_timeout_sec: 60.0
+    reset_hold_timeout_sec: 8.0
+
+    # Conditions used to declare that takeoff is complete.
+    altitude_tolerance_m: 0.25
+    vertical_speed_tolerance_mps: 0.30
+    hover_stable_time_sec: 1.5
+
+    # Forward waypoint mission after takeoff.
+    initial_hover_sec: 2.0
+    move_forward_m: 3.0
+    move_timeout_sec: 30.0
+    horizontal_tolerance_m: 0.30
+    move_vertical_tolerance_m: 0.30
+    horizontal_speed_tolerance_mps: 0.40
+    move_stable_time_sec: 1.5
+    hover_at_point_sec: 3.0
+    max_horizontal_distance_m: 5.0
+
+    # Keep false. Start each mission via the ROS service.
+    auto_start: false
+
+    # Legacy Phase 1 parameter retained for configuration compatibility.
+    # The waypoint mission now lands after hover_at_point_sec.
+    auto_land_after_sec: 3.0
+
+    # Request a normal PX4 disarm after landed is stable.
+    # Automatic force-disarm is never used.
+    auto_disarm_after_landing: true
+    auto_disarm_delay_sec: 3.0
+
+    # Default MAVLink/PX4 system identifiers for one vehicle.
+    target_system: 2
+    target_component: 1
+    source_system: 1
+    source_component: 1

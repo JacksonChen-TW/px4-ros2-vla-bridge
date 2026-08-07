@@ -11,7 +11,7 @@ WorkingDirectory=/home/jackson/px4_vla_ws
 Environment=PYTHONUNBUFFERED=1
 Environment=ROS_DOMAIN_ID=73
 
-ExecStart=/bin/bash -lc 'source /opt/ros/jazzy/setup.bash && source /home/jackson/px4_vla_ws/install/setup.bash && exec /home/jackson/px4_vla_ws/install/px4_vla_bridge/lib/px4_vla_bridge/phase1_bridge --ros-args --params-file /home/jackson/px4_vla_ws/install/px4_vla_bridge/share/px4_vla_bridge/config/phase1.yaml'
+ExecStart=/bin/bash -lc 'source /opt/ros/jazzy/setup.bash && source /home/jackson/px4_vla_ws/install/setup.bash && exec /home/jackson/px4_vla_ws/install/px4_vla_bridge/lib/px4_vla_bridge/phase1_bridge --ros-args --params-file /home/jackson/px4_vla_ws/install/px4_vla_bridge/share/px4_vla_bridge/config/phase1_physical.yaml'
 
 Restart=always
 RestartSec=2

@@ -8,7 +8,9 @@ from pathlib import Path
 
 def generate_launch_description() -> LaunchDescription:
     package_share = Path(get_package_share_directory('px4_vla_bridge'))
-    config_file = package_share / 'config' / 'phase1.yaml'
+    config_file = (
+        package_share / 'config' / 'phase1_physical.yaml'
+    )
 
     return LaunchDescription([
         Node(
