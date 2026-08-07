@@ -781,7 +781,7 @@ class PX4VLAPhase1Bridge(Node):
             )
             return
 
-        if self._state_age(now) > self.reset_hold_timeout_sec:
+        if self._state_age(now) > self.disarm_timeout_sec:
             self._enter_error(
                 'Timed out while switching PX4 to Hold before disarm.'
             )
