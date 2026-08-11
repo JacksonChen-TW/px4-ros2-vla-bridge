@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only Bridge_MAVLink telemetry publisher."""
+"""Bridge_MAVLink GCS command and telemetry interface."""
 
 from __future__ import annotations
 
@@ -28,7 +28,12 @@ from px4_vla_bridge.bridge_schema import (
     BRIDGE_STATUS_WRITE_WAYPOINTS_SUCCESS,
     build_flight_control_event,
     build_status_event,
+    parse_arm_command,
     parse_bridge_command,
+    parse_disarm_command,
+    parse_mission_abort_command,
+    parse_set_flight_mode_command,
+    parse_take_off_command,
     parse_write_waypoints_command,
 )
 from px4_vla_bridge.legacy_telemetry import LegacyTelemetrySnapshot
@@ -402,35 +407,87 @@ class BridgeMavlinkNode(Node):
 
         command = payload['cmd']
 
-        if command != 'write_waypoints':
-            self.get_logger().warning(
-                f'Unsupported bridge command: {command}'
+        if command == 'write_waypoints':
+            try:
+                waypoints = parse_write_waypoints_command(
+                    msg.data
+                )
+            except ValueError as exc:
+                self.get_logger().warning(
+                    f'write_waypoints rejected: {exc}'
+                )
+                self._publish_status(
+                    BRIDGE_STATUS_WRITE_WAYPOINTS_FAIL,
+                    'write_waypoints fail',
+                )
+                return
+
+            self.waypoints = waypoints
+
+            self.get_logger().info(
+                f'Accepted {len(waypoints)} waypoint(s).'
+            )
+
+            self._publish_status(
+                BRIDGE_STATUS_WRITE_WAYPOINTS_SUCCESS,
+                'write_waypoints success',
             )
             return
 
         try:
-            waypoints = parse_write_waypoints_command(
-                msg.data
-            )
+            if command == 'set_flight_mode':
+                mode = parse_set_flight_mode_command(
+                    msg.data
+                )
+                self.get_logger().info(
+                    'Validated set_flight_mode command '
+                    f'for mode {mode}; execution is not enabled.'
+                )
+                return
+
+            if command == 'mission_abort':
+                parse_mission_abort_command(msg.data)
+                self.get_logger().info(
+                    'Validated mission_abort command; '
+                    'execution is not enabled.'
+                )
+                return
+
+            if command == 'arm':
+                parse_arm_command(msg.data)
+                self.get_logger().info(
+                    'Validated arm command; '
+                    'execution is not enabled.'
+                )
+                return
+
+            if command == 'disarm':
+                parse_disarm_command(msg.data)
+                self.get_logger().info(
+                    'Validated disarm command; '
+                    'execution is not enabled.'
+                )
+                return
+
+            if command == 'take_off':
+                altitude_m = parse_take_off_command(
+                    msg.data
+                )
+                self.get_logger().info(
+                    'Validated take_off command '
+                    f'at {altitude_m:g} m; '
+                    'execution is not enabled.'
+                )
+                return
+
         except ValueError as exc:
             self.get_logger().warning(
-                f'write_waypoints rejected: {exc}'
-            )
-            self._publish_status(
-                BRIDGE_STATUS_WRITE_WAYPOINTS_FAIL,
-                'write_waypoints fail',
+                f'{command} rejected: {exc}'
             )
             return
 
-        self.waypoints = waypoints
-
-        self.get_logger().info(
-            f'Accepted {len(waypoints)} waypoint(s).'
-        )
-
-        self._publish_status(
-            BRIDGE_STATUS_WRITE_WAYPOINTS_SUCCESS,
-            'write_waypoints success',
+        self.get_logger().warning(
+            f'Unsupported bridge command: {command}'
         )
 
     def _publish_bridge_event(self) -> None:

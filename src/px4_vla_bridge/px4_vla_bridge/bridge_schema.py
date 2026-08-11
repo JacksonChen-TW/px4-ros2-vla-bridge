@@ -188,3 +188,108 @@ def parse_write_waypoints_command(
         )
 
     return waypoints
+
+
+BRIDGE_FLIGHT_MODES = {
+    'AUTO',
+    'GUIDED',
+    'LOITER',
+    'RTL',
+    'LAND',
+}
+
+
+def parse_set_flight_mode_command(data: str) -> str:
+    """Parse and validate a set_flight_mode bridge command."""
+
+    payload = parse_bridge_command(data)
+
+    if payload['cmd'] != 'set_flight_mode':
+        raise ValueError(
+            'Expected cmd="set_flight_mode".'
+        )
+
+    mode = payload.get('mode')
+
+    if not isinstance(mode, str) or not mode:
+        raise ValueError(
+            'set_flight_mode requires a non-empty mode string.'
+        )
+
+    if mode not in BRIDGE_FLIGHT_MODES:
+        raise ValueError(
+            f'Unsupported flight mode: {mode}.'
+        )
+
+    return mode
+
+
+def parse_mission_abort_command(data: str) -> None:
+    """Parse and validate a mission_abort bridge command."""
+
+    payload = parse_bridge_command(data)
+
+    if payload['cmd'] != 'mission_abort':
+        raise ValueError(
+            'Expected cmd="mission_abort".'
+        )
+
+    return None
+
+
+def parse_arm_command(data: str) -> None:
+    """Parse and validate an arm bridge command."""
+
+    payload = parse_bridge_command(data)
+
+    if payload['cmd'] != 'arm':
+        raise ValueError(
+            'Expected cmd="arm".'
+        )
+
+    return None
+
+
+def parse_disarm_command(data: str) -> None:
+    """Parse and validate a disarm bridge command."""
+
+    payload = parse_bridge_command(data)
+
+    if payload['cmd'] != 'disarm':
+        raise ValueError(
+            'Expected cmd="disarm".'
+        )
+
+    return None
+
+
+def parse_take_off_command(data: str) -> float:
+    """Parse and validate a take_off bridge command."""
+
+    payload = parse_bridge_command(data)
+
+    if payload['cmd'] != 'take_off':
+        raise ValueError(
+            'Expected cmd="take_off".'
+        )
+
+    altitude = payload.get('altitude')
+
+    try:
+        altitude_m = float(altitude)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            'take_off altitude must be numeric.'
+        ) from exc
+
+    if not math.isfinite(altitude_m):
+        raise ValueError(
+            'take_off altitude must be finite.'
+        )
+
+    if altitude_m <= 0.0:
+        raise ValueError(
+            'take_off altitude must be greater than zero.'
+        )
+
+    return altitude_m

@@ -10,6 +10,11 @@ from px4_vla_bridge.bridge_schema import (
     build_flight_control_event,
     build_mission_stop_event,
     build_status_event,
+    parse_arm_command,
+    parse_disarm_command,
+    parse_mission_abort_command,
+    parse_set_flight_mode_command,
+    parse_take_off_command,
     parse_write_waypoints_command,
 )
 
@@ -254,3 +259,174 @@ def test_write_waypoints_rejects_non_finite_coordinates(
 
     with pytest.raises(ValueError):
         parse_write_waypoints_command(text)
+
+
+
+@pytest.mark.parametrize(
+    'mode',
+    [
+        'AUTO',
+        'GUIDED',
+        'LOITER',
+        'RTL',
+        'LAND',
+    ],
+)
+def test_parse_set_flight_mode_command(mode):
+    text = json.dumps(
+        {
+            'cmd': 'set_flight_mode',
+            'mode': mode,
+        }
+    )
+
+    assert parse_set_flight_mode_command(text) == mode
+
+
+@pytest.mark.parametrize(
+    'mode',
+    [
+        '',
+        'auto',
+        'OFFBOARD',
+        'MANUAL',
+        123,
+        None,
+    ],
+)
+def test_set_flight_mode_rejects_invalid_mode(mode):
+    text = json.dumps(
+        {
+            'cmd': 'set_flight_mode',
+            'mode': mode,
+        }
+    )
+
+    with pytest.raises(ValueError):
+        parse_set_flight_mode_command(text)
+
+
+def test_set_flight_mode_rejects_wrong_command():
+    text = json.dumps(
+        {
+            'cmd': 'take_off',
+            'mode': 'AUTO',
+        }
+    )
+
+    with pytest.raises(ValueError):
+        parse_set_flight_mode_command(text)
+
+
+
+def test_parse_mission_abort_command():
+    text = json.dumps(
+        {
+            'cmd': 'mission_abort',
+        }
+    )
+
+    assert parse_mission_abort_command(text) is None
+
+
+def test_mission_abort_rejects_wrong_command():
+    text = json.dumps(
+        {
+            'cmd': 'arm',
+        }
+    )
+
+    with pytest.raises(ValueError):
+        parse_mission_abort_command(text)
+
+
+
+def test_parse_arm_command():
+    text = json.dumps(
+        {
+            'cmd': 'arm',
+        }
+    )
+
+    assert parse_arm_command(text) is None
+
+
+def test_arm_rejects_wrong_command():
+    text = json.dumps(
+        {
+            'cmd': 'disarm',
+        }
+    )
+
+    with pytest.raises(ValueError):
+        parse_arm_command(text)
+
+
+def test_parse_disarm_command():
+    text = json.dumps(
+        {
+            'cmd': 'disarm',
+        }
+    )
+
+    assert parse_disarm_command(text) is None
+
+
+def test_disarm_rejects_wrong_command():
+    text = json.dumps(
+        {
+            'cmd': 'arm',
+        }
+    )
+
+    with pytest.raises(ValueError):
+        parse_disarm_command(text)
+
+
+
+def test_parse_take_off_command():
+    text = json.dumps(
+        {
+            'cmd': 'take_off',
+            'altitude': 30,
+        }
+    )
+
+    assert parse_take_off_command(text) == 30.0
+
+
+@pytest.mark.parametrize(
+    'altitude',
+    [
+        0,
+        -1,
+        -10.5,
+        'bad',
+        None,
+        math.nan,
+        math.inf,
+        -math.inf,
+    ],
+)
+def test_take_off_rejects_invalid_altitude(altitude):
+    text = json.dumps(
+        {
+            'cmd': 'take_off',
+            'altitude': altitude,
+        }
+    )
+
+    with pytest.raises(ValueError):
+        parse_take_off_command(text)
+
+
+def test_take_off_rejects_wrong_command():
+    text = json.dumps(
+        {
+            'cmd': 'arm',
+            'altitude': 30,
+        }
+    )
+
+    with pytest.raises(ValueError):
+        parse_take_off_command(text)

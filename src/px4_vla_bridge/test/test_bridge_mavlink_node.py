@@ -309,3 +309,80 @@ def test_no_publish_when_any_required_telemetry_is_stale():
         assert len(node.bridge_event_pub.messages) == 0, (
             f'Unexpected publish when {stale_field} is stale'
         )
+
+
+def _make_command_only_node():
+    node = object.__new__(BridgeMavlinkNode)
+    node.bridge_event_pub = FakePublisher()
+    node.waypoints = []
+    node.get_logger = lambda: FakeLogger()
+    return node
+
+
+def test_set_flight_mode_is_validated_but_not_executed():
+    node = _make_command_only_node()
+
+    class Msg:
+        data = '{"cmd":"set_flight_mode","mode":"AUTO"}'
+
+    node._bridge_cmd_callback(Msg())
+
+    assert node.waypoints == []
+    assert len(node.bridge_event_pub.messages) == 0
+
+
+def test_arm_is_validated_but_not_executed():
+    node = _make_command_only_node()
+
+    class Msg:
+        data = '{"cmd":"arm"}'
+
+    node._bridge_cmd_callback(Msg())
+
+    assert node.waypoints == []
+    assert len(node.bridge_event_pub.messages) == 0
+
+
+def test_disarm_is_validated_but_not_executed():
+    node = _make_command_only_node()
+
+    class Msg:
+        data = '{"cmd":"disarm"}'
+
+    node._bridge_cmd_callback(Msg())
+
+    assert node.waypoints == []
+    assert len(node.bridge_event_pub.messages) == 0
+
+
+def test_mission_abort_is_validated_but_not_executed():
+    node = _make_command_only_node()
+
+    class Msg:
+        data = '{"cmd":"mission_abort"}'
+
+    node._bridge_cmd_callback(Msg())
+
+    assert len(node.bridge_event_pub.messages) == 0
+
+
+def test_take_off_is_validated_but_not_executed():
+    node = _make_command_only_node()
+
+    class Msg:
+        data = '{"cmd":"take_off","altitude":30}'
+
+    node._bridge_cmd_callback(Msg())
+
+    assert len(node.bridge_event_pub.messages) == 0
+
+
+def test_invalid_take_off_is_rejected_without_status_event():
+    node = _make_command_only_node()
+
+    class Msg:
+        data = '{"cmd":"take_off","altitude":0}'
+
+    node._bridge_cmd_callback(Msg())
+
+    assert len(node.bridge_event_pub.messages) == 0
