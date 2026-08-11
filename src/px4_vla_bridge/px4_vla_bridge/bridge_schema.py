@@ -293,3 +293,76 @@ def parse_take_off_command(data: str) -> float:
         )
 
     return altitude_m
+
+DECISION_RESULTS = {
+    'GO',
+    'STOP',
+}
+
+
+def parse_decision_result(data: str) -> str:
+    """Parse and validate a depth-detection decision result."""
+
+    if not isinstance(data, str):
+        raise ValueError(
+            'decision result must be a string.'
+        )
+
+    decision = data.strip()
+
+    if decision not in DECISION_RESULTS:
+        raise ValueError(
+            'decision result must be "GO" or "STOP".'
+        )
+
+    return decision
+
+
+def parse_vlm_result(
+    data: str,
+) -> tuple[float, float, float, float]:
+    """Parse and validate a VLM relative-motion result."""
+
+    try:
+        payload = json.loads(data)
+    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise ValueError(
+            'vlm result must contain valid JSON.'
+        ) from exc
+
+    if not isinstance(payload, dict):
+        raise ValueError(
+            'vlm result JSON must be an object.'
+        )
+
+    values = []
+
+    for name in ('dx', 'dy', 'dz', 'dyaw'):
+        if name not in payload:
+            raise ValueError(
+                f'vlm result requires {name}.'
+            )
+
+        value = payload[name]
+
+        if isinstance(value, bool):
+            raise ValueError(
+                f'vlm result {name} must be numeric.'
+            )
+
+        try:
+            number = float(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f'vlm result {name} must be numeric.'
+            ) from exc
+
+        if not math.isfinite(number):
+            raise ValueError(
+                f'vlm result {name} must be finite.'
+            )
+
+        values.append(number)
+
+    return tuple(values)
+

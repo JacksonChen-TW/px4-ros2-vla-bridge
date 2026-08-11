@@ -386,3 +386,86 @@ def test_invalid_take_off_is_rejected_without_status_event():
     node._bridge_cmd_callback(Msg())
 
     assert len(node.bridge_event_pub.messages) == 0
+
+
+def _make_model_input_node():
+    node = object.__new__(BridgeMavlinkNode)
+    node.latest_decision = None
+    node.latest_vlm_result = None
+    node.get_logger = lambda: FakeLogger()
+    return node
+
+
+def test_decision_result_stop_is_received():
+    node = _make_model_input_node()
+
+    class Msg:
+        data = 'STOP'
+
+    node._decision_result_callback(Msg())
+
+    assert node.latest_decision == 'STOP'
+
+
+def test_decision_result_go_is_received():
+    node = _make_model_input_node()
+
+    class Msg:
+        data = 'GO'
+
+    node._decision_result_callback(Msg())
+
+    assert node.latest_decision == 'GO'
+
+
+def test_invalid_decision_result_does_not_replace_latest_value():
+    node = _make_model_input_node()
+    node.latest_decision = 'STOP'
+
+    class Msg:
+        data = 'INVALID'
+
+    node._decision_result_callback(Msg())
+
+    assert node.latest_decision == 'STOP'
+
+
+def test_vlm_result_is_received():
+    node = _make_model_input_node()
+
+    class Msg:
+        data = (
+            '{"dx":0.15,"dy":0.1,'
+            '"dz":0.0,"dyaw":0.05}'
+        )
+
+    node._vlm_result_callback(Msg())
+
+    assert node.latest_vlm_result == (
+        0.15,
+        0.1,
+        0.0,
+        0.05,
+    )
+
+
+def test_invalid_vlm_result_does_not_replace_latest_value():
+    node = _make_model_input_node()
+    node.latest_vlm_result = (
+        1.0,
+        2.0,
+        3.0,
+        0.1,
+    )
+
+    class Msg:
+        data = '{"dx":0.15,"dy":0.1}'
+
+    node._vlm_result_callback(Msg())
+
+    assert node.latest_vlm_result == (
+        1.0,
+        2.0,
+        3.0,
+        0.1,
+    )

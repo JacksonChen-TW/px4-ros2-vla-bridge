@@ -31,9 +31,11 @@ from px4_vla_bridge.bridge_schema import (
     parse_arm_command,
     parse_bridge_command,
     parse_disarm_command,
+    parse_decision_result,
     parse_mission_abort_command,
     parse_set_flight_mode_command,
     parse_take_off_command,
+    parse_vlm_result,
     parse_write_waypoints_command,
 )
 from px4_vla_bridge.legacy_telemetry import LegacyTelemetrySnapshot
@@ -108,7 +110,23 @@ class BridgeMavlinkNode(Node):
             bridge_qos,
         )
 
+        self.create_subscription(
+            String,
+            '/decision/result',
+            self._decision_result_callback,
+            bridge_qos,
+        )
+
+        self.create_subscription(
+            String,
+            '/vlm/result',
+            self._vlm_result_callback,
+            bridge_qos,
+        )
+
         self.waypoints = []
+        self.latest_decision = None
+        self.latest_vlm_result = None
 
         self.create_subscription(
             VehicleAttitude,
@@ -392,6 +410,51 @@ class BridgeMavlinkNode(Node):
             description=description,
         )
         self.bridge_event_pub.publish(msg)
+
+    def _decision_result_callback(
+        self,
+        msg: String,
+    ) -> None:
+        try:
+            decision = parse_decision_result(msg.data)
+        except ValueError as exc:
+            self.get_logger().warning(
+                f'decision result rejected: {exc}'
+            )
+            return
+
+        self.latest_decision = decision
+
+        self.get_logger().info(
+            f'Depth decision received: {decision}'
+        )
+
+    def _vlm_result_callback(
+        self,
+        msg: String,
+    ) -> None:
+        try:
+            dx, dy, dz, dyaw = parse_vlm_result(msg.data)
+        except ValueError as exc:
+            self.get_logger().warning(
+                f'vlm result rejected: {exc}'
+            )
+            return
+
+        self.latest_vlm_result = (
+            dx,
+            dy,
+            dz,
+            dyaw,
+        )
+
+        self.get_logger().info(
+            'VLM result received: '
+            f'dx={dx:g}, '
+            f'dy={dy:g}, '
+            f'dz={dz:g}, '
+            f'dyaw={dyaw:g}'
+        )
 
     def _bridge_cmd_callback(
         self,

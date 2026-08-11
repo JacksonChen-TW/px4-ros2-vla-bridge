@@ -12,9 +12,11 @@ from px4_vla_bridge.bridge_schema import (
     build_status_event,
     parse_arm_command,
     parse_disarm_command,
+    parse_decision_result,
     parse_mission_abort_command,
     parse_set_flight_mode_command,
     parse_take_off_command,
+    parse_vlm_result,
     parse_write_waypoints_command,
 )
 
@@ -430,3 +432,120 @@ def test_take_off_rejects_wrong_command():
 
     with pytest.raises(ValueError):
         parse_take_off_command(text)
+
+
+def test_parse_decision_result_go():
+    assert parse_decision_result('GO') == 'GO'
+
+
+def test_parse_decision_result_stop():
+    assert parse_decision_result('STOP') == 'STOP'
+
+
+def test_parse_decision_result_strips_whitespace():
+    assert parse_decision_result('  STOP  ') == 'STOP'
+
+
+@pytest.mark.parametrize(
+    'data',
+    [
+        '',
+        'INVALID',
+        'go',
+        'stop',
+        'GO STOP',
+    ],
+)
+def test_parse_decision_result_rejects_invalid_value(data):
+    with pytest.raises(ValueError):
+        parse_decision_result(data)
+
+
+def test_parse_vlm_result():
+    text = json.dumps(
+        {
+            'dx': 0.15,
+            'dy': 0.1,
+            'dz': 0.0,
+            'dyaw': 0.05,
+        }
+    )
+
+    assert parse_vlm_result(text) == (
+        0.15,
+        0.1,
+        0.0,
+        0.05,
+    )
+
+
+@pytest.mark.parametrize(
+    'missing_field',
+    [
+        'dx',
+        'dy',
+        'dz',
+        'dyaw',
+    ],
+)
+def test_parse_vlm_result_rejects_missing_field(missing_field):
+    payload = {
+        'dx': 0.15,
+        'dy': 0.1,
+        'dz': 0.0,
+        'dyaw': 0.05,
+    }
+    del payload[missing_field]
+
+    with pytest.raises(ValueError):
+        parse_vlm_result(json.dumps(payload))
+
+
+@pytest.mark.parametrize(
+    'data',
+    [
+        '',
+        'not-json',
+        '[]',
+        '123',
+        '"text"',
+    ],
+)
+def test_parse_vlm_result_rejects_invalid_json_object(data):
+    with pytest.raises(ValueError):
+        parse_vlm_result(data)
+
+
+@pytest.mark.parametrize(
+    'field',
+    [
+        'dx',
+        'dy',
+        'dz',
+        'dyaw',
+    ],
+)
+@pytest.mark.parametrize(
+    'value',
+    [
+        'bad',
+        None,
+        True,
+        False,
+        math.nan,
+        math.inf,
+        -math.inf,
+    ],
+)
+def test_parse_vlm_result_rejects_invalid_value(field, value):
+    payload = {
+        'dx': 0.15,
+        'dy': 0.1,
+        'dz': 0.0,
+        'dyaw': 0.05,
+    }
+    payload[field] = value
+
+    with pytest.raises(ValueError):
+        parse_vlm_result(json.dumps(payload))
+
