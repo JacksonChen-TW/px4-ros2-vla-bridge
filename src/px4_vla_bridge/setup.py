@@ -28,6 +28,8 @@ setup(
             'px4_vla_bridge.legacy_telemetry_node:main',
             'legacy_command = '
             'px4_vla_bridge.legacy_command_node:main',
+            'bridge_mavlink = '
+            'px4_vla_bridge.bridge_mavlink_node:main',
         ],
     },
 )
