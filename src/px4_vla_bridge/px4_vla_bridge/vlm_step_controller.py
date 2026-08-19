@@ -309,6 +309,27 @@ class VlmStepController(Node):
             f'result={msg.result}'
         )
 
+        non_terminal_results = {
+            VehicleCommandAck.VEHICLE_CMD_RESULT_ACCEPTED,
+            (
+                VehicleCommandAck
+                .VEHICLE_CMD_RESULT_TEMPORARILY_REJECTED
+            ),
+            VehicleCommandAck.VEHICLE_CMD_RESULT_IN_PROGRESS,
+        }
+
+        if msg.result in non_terminal_results:
+            return
+
+        if self.state == VlmControllerState.REQUEST_OFFBOARD:
+            self._fail_active_command(
+                'offboard_mode_rejected'
+            )
+        elif self.state == VlmControllerState.REQUEST_MISSION:
+            self._fail_active_command(
+                'mission_mode_rejected'
+            )
+
     def _vlm_result_callback(self, msg: String) -> None:
         try:
             command = parse_vlm_step_command(msg.data)
@@ -446,6 +467,27 @@ class VlmStepController(Node):
             )
             return
 
+        if not self._telemetry_ready():
+            self._publish_failed_status(
+                command,
+                'telemetry_not_ready',
+            )
+            return
+
+        if not self._is_armed():
+            self._publish_failed_status(
+                command,
+                'vehicle_not_armed',
+            )
+            return
+
+        if not self._is_offboard():
+            self._publish_failed_status(
+                command,
+                'offboard_not_active',
+            )
+            return
+
         self.active_command = command
         self.last_command_id = command.command_id
         self._transition(
@@ -472,6 +514,30 @@ class VlmStepController(Node):
 
         if self.heartbeat_started_at is None:
             self.heartbeat_started_at = now
+
+        if (
+            self.state not in {
+                VlmControllerState.MISSION,
+                VlmControllerState.ERROR,
+            }
+            and not self._is_armed()
+        ):
+            self._fail_active_command(
+                'vehicle_disarmed'
+            )
+            return
+
+        if (
+            self.state in {
+                VlmControllerState.EXECUTING_STEP,
+                VlmControllerState.HOLDING,
+            }
+            and not self._is_offboard()
+        ):
+            self._fail_active_command(
+                'offboard_lost'
+            )
+            return
 
         self._publish_offboard_control_mode()
 

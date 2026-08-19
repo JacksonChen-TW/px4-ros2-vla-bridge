@@ -2,7 +2,11 @@ import json
 import time
 
 import pytest
-from px4_msgs.msg import VehicleStatus
+from px4_msgs.msg import (
+    VehicleCommand,
+    VehicleCommandAck,
+    VehicleStatus,
+)
 
 from px4_vla_bridge.vlm_step_controller import (
     VlmControllerState,
@@ -232,6 +236,10 @@ def test_end_from_holding_requests_mission():
     node.execution_enabled = True
     node.state = VlmControllerState.HOLDING
 
+    node._telemetry_ready = lambda: True
+    node._is_armed = lambda: True
+    node._is_offboard = lambda: True
+
     node._vlm_result_callback(
         FakeMsg(
             '{"command_id":12,'
@@ -402,3 +410,478 @@ def test_trajectory_setpoint_contains_position_and_velocity():
         [0.5, -0.25, 0.0]
     )
     assert message.yaw == pytest.approx(0.75)
+
+
+def _last_status_payload(node):
+    assert len(node.step_status_pub.messages) >= 1
+    return json.loads(node.step_status_pub.messages[-1].data)
+
+
+def test_initial_command_rejects_missing_telemetry():
+    node, _logger = make_callback_node()
+
+    node.execution_enabled = True
+    node._telemetry_ready = lambda: False
+
+    node._vlm_result_callback(
+        FakeMsg(
+            '{"command_id":20,'
+            '"suggested_move":"forward"}'
+        )
+    )
+
+    assert node.state == VlmControllerState.MISSION
+    assert node.active_command is None
+    assert _last_status_payload(node) == {
+        'command_id': 20,
+        'suggested_move': 'forward',
+        'status': 'failed',
+        'reason': 'telemetry_not_ready',
+    }
+
+
+def test_initial_command_rejects_unarmed_vehicle():
+    node, _logger = make_callback_node()
+
+    node.execution_enabled = True
+    node._telemetry_ready = lambda: True
+    node._is_armed = lambda: False
+
+    node._vlm_result_callback(
+        FakeMsg(
+            '{"command_id":21,'
+            '"suggested_move":"left"}'
+        )
+    )
+
+    assert node.state == VlmControllerState.MISSION
+    assert node.active_command is None
+    assert _last_status_payload(node) == {
+        'command_id': 21,
+        'suggested_move': 'left',
+        'status': 'failed',
+        'reason': 'vehicle_not_armed',
+    }
+
+
+def test_initial_command_rejects_vehicle_not_in_mission():
+    node, _logger = make_callback_node()
+
+    node.execution_enabled = True
+    node._telemetry_ready = lambda: True
+    node._is_armed = lambda: True
+    node._is_auto_mission = lambda: False
+
+    node._vlm_result_callback(
+        FakeMsg(
+            '{"command_id":22,'
+            '"suggested_move":"right"}'
+        )
+    )
+
+    assert node.state == VlmControllerState.MISSION
+    assert node.active_command is None
+    assert _last_status_payload(node) == {
+        'command_id': 22,
+        'suggested_move': 'right',
+        'status': 'failed',
+        'reason': 'vehicle_not_in_mission',
+    }
+
+
+def test_new_command_is_rejected_while_controller_busy():
+    node, _logger = make_callback_node()
+
+    active = VlmStepCommand(
+        command_id=23,
+        suggested_move='forward',
+    )
+
+    node.execution_enabled = True
+    node.state = VlmControllerState.REQUEST_OFFBOARD
+    node.active_command = active
+    node.last_command_id = 23
+
+    node._vlm_result_callback(
+        FakeMsg(
+            '{"command_id":24,'
+            '"suggested_move":"left"}'
+        )
+    )
+
+    assert node.state == VlmControllerState.REQUEST_OFFBOARD
+    assert node.active_command == active
+    assert _last_status_payload(node) == {
+        'command_id': 24,
+        'suggested_move': 'left',
+        'status': 'failed',
+        'reason': 'controller_busy',
+    }
+
+def _make_executing_step_node(command_id):
+    node, logger = make_callback_node()
+
+    node.execution_enabled = True
+    node.state = VlmControllerState.EXECUTING_STEP
+    node.active_command = VlmStepCommand(
+        command_id=command_id,
+        suggested_move='forward',
+    )
+    node.step_plan = calculate_step_plan(
+        suggested_move='forward',
+        start_x=0.0,
+        start_y=0.0,
+        start_z=-3.0,
+        yaw=0.0,
+    )
+    node.step_started_at = time.monotonic()
+
+    return node, logger
+
+
+def test_active_command_fails_when_vehicle_disarms():
+    node, _logger = _make_executing_step_node(30)
+
+    node._is_armed = lambda: False
+
+    node._run_executing_step(time.monotonic())
+
+    assert node.state == VlmControllerState.ERROR
+    assert node.active_command is None
+    assert _last_status_payload(node) == {
+        'command_id': 30,
+        'suggested_move': 'forward',
+        'status': 'failed',
+        'reason': 'vehicle_disarmed',
+    }
+
+
+def test_active_command_fails_when_offboard_is_lost():
+    node, _logger = _make_executing_step_node(31)
+
+    node._is_armed = lambda: True
+    node._is_offboard = lambda: False
+
+    node._run_executing_step(time.monotonic())
+
+    assert node.state == VlmControllerState.ERROR
+    assert node.active_command is None
+    assert _last_status_payload(node) == {
+        'command_id': 31,
+        'suggested_move': 'forward',
+        'status': 'failed',
+        'reason': 'offboard_lost',
+    }
+
+
+def test_active_command_fails_on_step_timeout():
+    node, _logger = _make_executing_step_node(32)
+
+    node._is_armed = lambda: True
+    node._is_offboard = lambda: True
+    node.step_timeout_sec = 8.0
+    node.step_started_at = time.monotonic() - 9.0
+
+    node._run_executing_step(time.monotonic())
+
+    assert node.state == VlmControllerState.ERROR
+    assert node.active_command is None
+    assert _last_status_payload(node) == {
+        'command_id': 32,
+        'suggested_move': 'forward',
+        'status': 'failed',
+        'reason': 'step_timeout',
+    }
+
+
+def test_active_command_fails_when_telemetry_times_out():
+    node, _logger = _make_executing_step_node(33)
+
+    node.heartbeat_started_at = time.monotonic()
+    node._telemetry_ready = lambda now=None: False
+
+    node._control_tick()
+
+    assert node.state == VlmControllerState.ERROR
+    assert node.active_command is None
+    assert node.heartbeat_started_at is None
+    assert _last_status_payload(node) == {
+        'command_id': 33,
+        'suggested_move': 'forward',
+        'status': 'failed',
+        'reason': 'telemetry_timeout',
+    }
+
+def test_holding_enters_error_when_vehicle_disarms():
+    node, logger = make_callback_node()
+
+    node.execution_enabled = True
+    node.state = VlmControllerState.HOLDING
+    node.heartbeat_started_at = None
+
+    node._telemetry_ready = lambda now=None: True
+    node._is_armed = lambda: False
+
+    node._control_tick()
+
+    assert node.state == VlmControllerState.ERROR
+    assert node.active_command is None
+    assert node.step_status_pub.messages == []
+    assert 'vehicle_disarmed' in logger.info_messages[-1]
+
+
+def test_holding_enters_error_when_offboard_is_lost():
+    node, logger = make_callback_node()
+
+    node.execution_enabled = True
+    node.state = VlmControllerState.HOLDING
+    node.heartbeat_started_at = None
+
+    node._telemetry_ready = lambda now=None: True
+    node._is_armed = lambda: True
+    node._is_offboard = lambda: False
+
+    node._control_tick()
+
+    assert node.state == VlmControllerState.ERROR
+    assert node.active_command is None
+    assert node.step_status_pub.messages == []
+    assert 'offboard_lost' in logger.info_messages[-1]
+
+
+def test_request_offboard_fails_on_mode_timeout():
+    node, _logger = make_callback_node()
+
+    node.execution_enabled = True
+    node.state = VlmControllerState.REQUEST_OFFBOARD
+    node.state_entered_at = time.monotonic() - 2.0
+    node.active_command = VlmStepCommand(
+        command_id=34,
+        suggested_move='right',
+    )
+    node.local_position = FakePosition()
+    node.step_plan = None
+
+    node.mode_timeout_sec = 1.0
+    node.trajectory_pub = FakePublisher()
+    node._now_us = lambda: 123456
+    node._is_offboard = lambda: False
+
+    node._run_request_offboard(time.monotonic())
+
+    assert node.state == VlmControllerState.ERROR
+    assert node.active_command is None
+    assert _last_status_payload(node) == {
+        'command_id': 34,
+        'suggested_move': 'right',
+        'status': 'failed',
+        'reason': 'offboard_mode_timeout',
+    }
+
+
+def test_request_mission_fails_on_mode_timeout():
+    node, _logger = make_callback_node()
+
+    node.execution_enabled = True
+    node.state = VlmControllerState.REQUEST_MISSION
+    node.state_entered_at = time.monotonic() - 2.0
+    node.active_command = VlmStepCommand(
+        command_id=35,
+        suggested_move='end',
+    )
+    node.step_plan = calculate_step_plan(
+        suggested_move='forward',
+        start_x=0.0,
+        start_y=0.0,
+        start_z=-3.0,
+        yaw=0.0,
+    )
+
+    node.mode_timeout_sec = 1.0
+    node.trajectory_pub = FakePublisher()
+    node._now_us = lambda: 123456
+    node._is_auto_mission = lambda: False
+
+    node._run_request_mission(time.monotonic())
+
+    assert node.state == VlmControllerState.ERROR
+    assert node.active_command is None
+    assert _last_status_payload(node) == {
+        'command_id': 35,
+        'suggested_move': 'end',
+        'status': 'failed',
+        'reason': 'mission_mode_timeout',
+    }
+
+@pytest.mark.parametrize(
+    'result',
+    [
+        VehicleCommandAck.VEHICLE_CMD_RESULT_DENIED,
+        VehicleCommandAck.VEHICLE_CMD_RESULT_UNSUPPORTED,
+        VehicleCommandAck.VEHICLE_CMD_RESULT_FAILED,
+        VehicleCommandAck.VEHICLE_CMD_RESULT_CANCELLED,
+    ],
+)
+def test_terminal_ack_rejects_offboard_request(result):
+    node, _logger = make_callback_node()
+
+    node.state = VlmControllerState.REQUEST_OFFBOARD
+    node.active_command = VlmStepCommand(
+        command_id=40,
+        suggested_move='forward',
+    )
+
+    ack = VehicleCommandAck()
+    ack.command = VehicleCommand.VEHICLE_CMD_DO_SET_MODE
+    ack.result = result
+
+    node._command_ack_callback(ack)
+
+    assert node.state == VlmControllerState.ERROR
+    assert node.active_command is None
+    assert _last_status_payload(node) == {
+        'command_id': 40,
+        'suggested_move': 'forward',
+        'status': 'failed',
+        'reason': 'offboard_mode_rejected',
+    }
+
+
+@pytest.mark.parametrize(
+    'result',
+    [
+        VehicleCommandAck.VEHICLE_CMD_RESULT_DENIED,
+        VehicleCommandAck.VEHICLE_CMD_RESULT_UNSUPPORTED,
+        VehicleCommandAck.VEHICLE_CMD_RESULT_FAILED,
+        VehicleCommandAck.VEHICLE_CMD_RESULT_CANCELLED,
+    ],
+)
+def test_terminal_ack_rejects_mission_request(result):
+    node, _logger = make_callback_node()
+
+    node.state = VlmControllerState.REQUEST_MISSION
+    node.active_command = VlmStepCommand(
+        command_id=41,
+        suggested_move='end',
+    )
+
+    ack = VehicleCommandAck()
+    ack.command = VehicleCommand.VEHICLE_CMD_DO_SET_MODE
+    ack.result = result
+
+    node._command_ack_callback(ack)
+
+    assert node.state == VlmControllerState.ERROR
+    assert node.active_command is None
+    assert _last_status_payload(node) == {
+        'command_id': 41,
+        'suggested_move': 'end',
+        'status': 'failed',
+        'reason': 'mission_mode_rejected',
+    }
+
+
+@pytest.mark.parametrize(
+    'result',
+    [
+        VehicleCommandAck.VEHICLE_CMD_RESULT_ACCEPTED,
+        (
+            VehicleCommandAck
+            .VEHICLE_CMD_RESULT_TEMPORARILY_REJECTED
+        ),
+        VehicleCommandAck.VEHICLE_CMD_RESULT_IN_PROGRESS,
+    ],
+)
+def test_non_terminal_mode_ack_keeps_request_active(result):
+    node, _logger = make_callback_node()
+
+    command = VlmStepCommand(
+        command_id=42,
+        suggested_move='right',
+    )
+    node.state = VlmControllerState.REQUEST_OFFBOARD
+    node.active_command = command
+
+    ack = VehicleCommandAck()
+    ack.command = VehicleCommand.VEHICLE_CMD_DO_SET_MODE
+    ack.result = result
+
+    node._command_ack_callback(ack)
+
+    assert node.state == VlmControllerState.REQUEST_OFFBOARD
+    assert node.active_command == command
+    assert node.step_status_pub.messages == []
+
+def test_end_rejects_missing_telemetry():
+    node, _logger = make_callback_node()
+
+    node.execution_enabled = True
+    node.state = VlmControllerState.HOLDING
+    node._telemetry_ready = lambda: False
+
+    node._vlm_result_callback(
+        FakeMsg(
+            '{"command_id":50,'
+            '"suggested_move":"end"}'
+        )
+    )
+
+    assert node.state == VlmControllerState.HOLDING
+    assert node.active_command is None
+    assert _last_status_payload(node) == {
+        'command_id': 50,
+        'suggested_move': 'end',
+        'status': 'failed',
+        'reason': 'telemetry_not_ready',
+    }
+
+
+def test_end_rejects_unarmed_vehicle():
+    node, _logger = make_callback_node()
+
+    node.execution_enabled = True
+    node.state = VlmControllerState.HOLDING
+    node._telemetry_ready = lambda: True
+    node._is_armed = lambda: False
+
+    node._vlm_result_callback(
+        FakeMsg(
+            '{"command_id":51,'
+            '"suggested_move":"end"}'
+        )
+    )
+
+    assert node.state == VlmControllerState.HOLDING
+    assert node.active_command is None
+    assert _last_status_payload(node) == {
+        'command_id': 51,
+        'suggested_move': 'end',
+        'status': 'failed',
+        'reason': 'vehicle_not_armed',
+    }
+
+
+def test_end_rejects_when_offboard_is_not_active():
+    node, _logger = make_callback_node()
+
+    node.execution_enabled = True
+    node.state = VlmControllerState.HOLDING
+    node._telemetry_ready = lambda: True
+    node._is_armed = lambda: True
+    node._is_offboard = lambda: False
+
+    node._vlm_result_callback(
+        FakeMsg(
+            '{"command_id":52,'
+            '"suggested_move":"end"}'
+        )
+    )
+
+    assert node.state == VlmControllerState.HOLDING
+    assert node.active_command is None
+    assert _last_status_payload(node) == {
+        'command_id': 52,
+        'suggested_move': 'end',
+        'status': 'failed',
+        'reason': 'offboard_not_active',
+    }
