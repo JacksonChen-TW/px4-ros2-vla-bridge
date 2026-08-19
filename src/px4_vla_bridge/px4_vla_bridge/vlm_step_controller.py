@@ -54,8 +54,15 @@ class VlmControllerState(str, Enum):
 class VlmStepController(Node):
     """Execute one body-relative movement for each VLM command."""
 
-    def __init__(self) -> None:
-        super().__init__('vlm_step_controller')
+    def __init__(
+        self,
+        *,
+        parameter_overrides=None,
+    ) -> None:
+        super().__init__(
+            'vlm_step_controller',
+            parameter_overrides=parameter_overrides,
+        )
 
         self._declare_parameters()
         self._read_parameters()

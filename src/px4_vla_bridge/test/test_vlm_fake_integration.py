@@ -1,0 +1,289 @@
+import json
+import threading
+import time
+
+import pytest
+import rclpy
+from px4_msgs.msg import VehicleStatus
+from rclpy.executors import MultiThreadedExecutor
+from rclpy.node import Node
+from rclpy.parameter import Parameter
+from std_msgs.msg import String
+
+from px4_vla_bridge.vlm_fake_px4_node import VlmFakePx4Node
+from px4_vla_bridge.vlm_step_controller import VlmStepController
+
+
+class IntegrationProbe(Node):
+    """Publish VLM commands and collect flight-controller replies."""
+
+    def __init__(self):
+        super().__init__('vlm_integration_probe')
+
+        self.statuses = []
+
+        self.command_pub = self.create_publisher(
+            String,
+            '/vlm/result',
+            10,
+        )
+        self.create_subscription(
+            String,
+            '/vlm/step_status',
+            self._status_callback,
+            10,
+        )
+
+    def _status_callback(self, msg):
+        self.statuses.append(
+            json.loads(msg.data)
+        )
+
+    def publish_command(
+        self,
+        command_id,
+        suggested_move,
+    ):
+        msg = String()
+        msg.data = json.dumps(
+            {
+                'command_id': command_id,
+                'suggested_move': suggested_move,
+            },
+            separators=(',', ':'),
+        )
+        self.command_pub.publish(msg)
+
+
+def wait_until(predicate, timeout_sec=5.0):
+    deadline = time.monotonic() + timeout_sec
+
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.01)
+
+    raise AssertionError(
+        'Timed out while waiting for integration condition.'
+    )
+
+
+def find_status(probe, command_id, expected_status):
+    for payload in probe.statuses:
+        if (
+            payload.get('command_id') == command_id
+            and payload.get('status') == expected_status
+        ):
+            return payload
+
+    return None
+
+
+def test_complete_vlm_fake_px4_sequence():
+    rclpy.init(args=[])
+
+    executor = MultiThreadedExecutor(
+        num_threads=4
+    )
+    nodes = []
+    spin_thread = None
+
+    try:
+        fake_px4 = VlmFakePx4Node(
+            parameter_overrides=[
+                Parameter(
+                    'px4_topic_prefix',
+                    value='/integration_fmu',
+                ),
+                Parameter(
+                    'publish_rate_hz',
+                    value=50.0,
+                ),
+            ]
+        )
+        controller = VlmStepController(
+            parameter_overrides=[
+                Parameter(
+                    'execution_enabled',
+                    value=True,
+                ),
+                Parameter(
+                    'px4_topic_prefix',
+                    value='/integration_fmu',
+                ),
+                Parameter(
+                    'control_rate_hz',
+                    value=50.0,
+                ),
+                Parameter(
+                    'prestream_duration_sec',
+                    value=0.1,
+                ),
+                Parameter(
+                    'command_retry_sec',
+                    value=0.05,
+                ),
+                Parameter(
+                    'telemetry_timeout_sec',
+                    value=1.0,
+                ),
+                Parameter(
+                    'mode_timeout_sec',
+                    value=2.0,
+                ),
+                Parameter(
+                    'step_timeout_sec',
+                    value=4.0,
+                ),
+                Parameter(
+                    'stable_time_sec',
+                    value=0.1,
+                ),
+            ]
+        )
+        probe = IntegrationProbe()
+
+        nodes.extend(
+            [fake_px4, controller, probe]
+        )
+
+        for node in nodes:
+            executor.add_node(node)
+
+        spin_thread = threading.Thread(
+            target=executor.spin,
+            daemon=True,
+        )
+        spin_thread.start()
+
+        wait_until(
+            lambda: (
+                probe.command_pub.get_subscription_count()
+                >= 1
+            ),
+            timeout_sec=3.0,
+        )
+        wait_until(
+            controller._telemetry_ready,
+            timeout_sec=3.0,
+        )
+
+        # Allow the Offboard heartbeat pre-stream to become ready.
+        time.sleep(0.2)
+
+        probe.publish_command(1, 'right')
+        wait_until(
+            lambda: find_status(
+                probe,
+                1,
+                'completed',
+            )
+            is not None,
+        )
+
+        assert fake_px4.x == pytest.approx(
+            0.0,
+            abs=0.01,
+        )
+        assert fake_px4.y == pytest.approx(
+            1.0,
+            abs=0.01,
+        )
+        assert fake_px4.z == pytest.approx(
+            -3.0,
+            abs=0.01,
+        )
+
+        probe.publish_command(2, 'left')
+        wait_until(
+            lambda: find_status(
+                probe,
+                2,
+                'completed',
+            )
+            is not None,
+        )
+
+        assert fake_px4.x == pytest.approx(
+            0.0,
+            abs=0.01,
+        )
+        assert fake_px4.y == pytest.approx(
+            0.0,
+            abs=0.01,
+        )
+
+        probe.publish_command(3, 'forward')
+        wait_until(
+            lambda: find_status(
+                probe,
+                3,
+                'completed',
+            )
+            is not None,
+        )
+
+        assert fake_px4.x == pytest.approx(
+            1.0,
+            abs=0.01,
+        )
+        assert fake_px4.y == pytest.approx(
+            0.0,
+            abs=0.01,
+        )
+        assert fake_px4.z == pytest.approx(
+            -3.0,
+            abs=0.01,
+        )
+        assert fake_px4.vx == pytest.approx(
+            0.0,
+            abs=0.01,
+        )
+        assert fake_px4.vy == pytest.approx(
+            0.0,
+            abs=0.01,
+        )
+        assert fake_px4.vz == pytest.approx(
+            0.0,
+            abs=0.01,
+        )
+
+        probe.publish_command(4, 'end')
+        wait_until(
+            lambda: find_status(
+                probe,
+                4,
+                'mission_resumed',
+            )
+            is not None,
+        )
+
+        assert fake_px4.nav_state == (
+            VehicleStatus.NAVIGATION_STATE_AUTO_MISSION
+        )
+
+        assert [
+            (
+                payload['command_id'],
+                payload['status'],
+            )
+            for payload in probe.statuses
+        ] == [
+            (1, 'completed'),
+            (2, 'completed'),
+            (3, 'completed'),
+            (4, 'mission_resumed'),
+        ]
+
+    finally:
+        executor.shutdown()
+
+        if spin_thread is not None:
+            spin_thread.join(timeout=2.0)
+
+        for node in nodes:
+            executor.remove_node(node)
+            node.destroy_node()
+
+        if rclpy.ok():
+            rclpy.shutdown()

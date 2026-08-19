@@ -27,8 +27,15 @@ from rclpy.qos import (
 class VlmFakePx4Node(Node):
     """Emulate only the PX4 messages needed by the VLM test."""
 
-    def __init__(self) -> None:
-        super().__init__('vlm_fake_px4')
+    def __init__(
+        self,
+        *,
+        parameter_overrides=None,
+    ) -> None:
+        super().__init__(
+            'vlm_fake_px4',
+            parameter_overrides=parameter_overrides,
+        )
 
         self.declare_parameter(
             'px4_topic_prefix',
