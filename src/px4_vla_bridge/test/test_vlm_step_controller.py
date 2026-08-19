@@ -1,0 +1,404 @@
+import json
+import time
+
+import pytest
+from px4_msgs.msg import VehicleStatus
+
+from px4_vla_bridge.vlm_step_controller import (
+    VlmControllerState,
+    VlmStepController,
+)
+from px4_vla_bridge.vlm_step_schema import VlmStepCommand
+from px4_vla_bridge.vlm_step_state import calculate_step_plan
+
+
+class FakePublisher:
+    def __init__(self):
+        self.messages = []
+
+    def publish(self, msg):
+        self.messages.append(msg)
+
+
+class FakeLogger:
+    def __init__(self):
+        self.info_messages = []
+        self.warning_messages = []
+
+    def info(self, message):
+        self.info_messages.append(message)
+
+    def warning(self, message):
+        self.warning_messages.append(message)
+
+
+class FakePosition:
+    xy_valid = True
+    z_valid = True
+    v_xy_valid = True
+    v_z_valid = True
+    heading_good_for_control = True
+
+    x = 0.0
+    y = 0.0
+    z = -3.0
+
+    vx = 0.0
+    vy = 0.0
+    vz = 0.0
+
+    heading = 0.0
+
+
+class FakeStatus:
+    arming_state = VehicleStatus.ARMING_STATE_ARMED
+    nav_state = VehicleStatus.NAVIGATION_STATE_AUTO_MISSION
+
+
+class FakeMsg:
+    def __init__(self, data):
+        self.data = data
+
+
+def make_callback_node():
+    node = object.__new__(VlmStepController)
+
+    node.execution_enabled = False
+    node.state = VlmControllerState.MISSION
+    node.state_entered_at = time.monotonic()
+
+    node.active_command = None
+    node.step_plan = None
+    node.step_started_at = None
+    node.stable_cycles = 0
+
+    node.last_command_id = 0
+    node.status_cache = {}
+    node.step_status_pub = FakePublisher()
+
+    logger = FakeLogger()
+    node.get_logger = lambda: logger
+
+    return node, logger
+
+
+def test_disabled_controller_validates_without_execution():
+    node, _logger = make_callback_node()
+
+    node._vlm_result_callback(
+        FakeMsg(
+            '{"command_id":1,'
+            '"suggested_move":"left"}'
+        )
+    )
+
+    assert node.state == VlmControllerState.MISSION
+    assert node.active_command is None
+    assert len(node.step_status_pub.messages) == 1
+
+    payload = json.loads(
+        node.step_status_pub.messages[0].data
+    )
+
+    assert payload == {
+        'command_id': 1,
+        'suggested_move': 'left',
+        'status': 'failed',
+        'reason': 'execution_disabled',
+    }
+
+
+def test_invalid_json_is_rejected_without_status():
+    node, logger = make_callback_node()
+
+    node._vlm_result_callback(
+        FakeMsg('not-json')
+    )
+
+    assert node.step_status_pub.messages == []
+    assert len(logger.warning_messages) == 1
+
+
+def test_cached_status_is_republished_for_duplicate():
+    node, _logger = make_callback_node()
+
+    cached = (
+        '{"command_id":5,"suggested_move":"right",'
+        '"status":"completed"}'
+    )
+    node.last_command_id = 5
+    node.status_cache[5] = cached
+
+    node._vlm_result_callback(
+        FakeMsg(
+            '{"command_id":5,'
+            '"suggested_move":"right"}'
+        )
+    )
+
+    assert len(node.step_status_pub.messages) == 1
+    assert node.step_status_pub.messages[0].data == cached
+
+
+def test_first_movement_requests_offboard():
+    node, _logger = make_callback_node()
+
+    node.execution_enabled = True
+    node.step_distance_m = 1.0
+    node.local_position = FakePosition()
+
+    node._telemetry_ready = lambda: True
+    node._is_armed = lambda: True
+    node._is_auto_mission = lambda: True
+
+    node._vlm_result_callback(
+        FakeMsg(
+            '{"command_id":10,'
+            '"suggested_move":"right"}'
+        )
+    )
+
+    assert node.state == VlmControllerState.REQUEST_OFFBOARD
+    assert node.active_command == VlmStepCommand(
+        command_id=10,
+        suggested_move='right',
+    )
+    assert node.step_plan is None
+    assert node.step_started_at is None
+
+
+def test_offboard_confirmation_captures_latest_pose():
+    node, _logger = make_callback_node()
+
+    class LatestPosition(FakePosition):
+        x = 5.0
+        y = 7.0
+        z = -3.0
+        heading = 0.0
+
+    node.state = VlmControllerState.REQUEST_OFFBOARD
+    node.active_command = VlmStepCommand(
+        command_id=10,
+        suggested_move='forward',
+    )
+    node.local_position = LatestPosition()
+    node.step_plan = None
+    node.step_distance_m = 1.0
+    node.stable_cycles = 0
+
+    node.trajectory_pub = FakePublisher()
+    node._now_us = lambda: 123456
+    node._is_offboard = lambda: True
+
+    now = time.monotonic()
+    node._run_request_offboard(now)
+
+    assert node.state == VlmControllerState.EXECUTING_STEP
+    assert node.step_started_at == now
+    assert node.step_plan.start_x == pytest.approx(5.0)
+    assert node.step_plan.start_y == pytest.approx(7.0)
+    assert node.step_plan.target_x == pytest.approx(6.0)
+    assert node.step_plan.target_y == pytest.approx(7.0)
+
+
+def test_next_movement_starts_from_holding():
+    node, _logger = make_callback_node()
+
+    node.execution_enabled = True
+    node.state = VlmControllerState.HOLDING
+    node.step_distance_m = 1.0
+    node.local_position = FakePosition()
+
+    node._telemetry_ready = lambda: True
+    node._is_armed = lambda: True
+    node._is_offboard = lambda: True
+
+    node._vlm_result_callback(
+        FakeMsg(
+            '{"command_id":11,'
+            '"suggested_move":"forward"}'
+        )
+    )
+
+    assert node.state == VlmControllerState.EXECUTING_STEP
+    assert node.step_started_at is not None
+    assert node.step_plan.target_x == pytest.approx(1.0)
+    assert node.step_plan.target_y == pytest.approx(0.0)
+
+
+def test_end_from_holding_requests_mission():
+    node, _logger = make_callback_node()
+
+    node.execution_enabled = True
+    node.state = VlmControllerState.HOLDING
+
+    node._vlm_result_callback(
+        FakeMsg(
+            '{"command_id":12,'
+            '"suggested_move":"end"}'
+        )
+    )
+
+    assert node.state == VlmControllerState.REQUEST_MISSION
+    assert node.active_command == VlmStepCommand(
+        command_id=12,
+        suggested_move='end',
+    )
+
+
+def test_end_outside_holding_is_rejected():
+    node, _logger = make_callback_node()
+
+    node.execution_enabled = True
+
+    node._vlm_result_callback(
+        FakeMsg(
+            '{"command_id":13,'
+            '"suggested_move":"end"}'
+        )
+    )
+
+    payload = json.loads(
+        node.step_status_pub.messages[0].data
+    )
+
+    assert payload['status'] == 'failed'
+    assert payload['reason'] == 'end_requires_holding_state'
+    assert node.state == VlmControllerState.MISSION
+
+
+def test_executing_step_completes_and_enters_holding():
+    node, _logger = make_callback_node()
+
+    plan = calculate_step_plan(
+        suggested_move='forward',
+        start_x=0.0,
+        start_y=0.0,
+        start_z=-3.0,
+        yaw=0.0,
+    )
+
+    class PositionAtTarget(FakePosition):
+        x = 1.0
+        y = 0.0
+        z = -3.0
+
+    class OffboardStatus(FakeStatus):
+        nav_state = VehicleStatus.NAVIGATION_STATE_OFFBOARD
+
+    node.execution_enabled = True
+    node.state = VlmControllerState.EXECUTING_STEP
+    node.active_command = VlmStepCommand(
+        command_id=20,
+        suggested_move='forward',
+    )
+    node.step_plan = plan
+    node.step_started_at = time.monotonic() - 2.0
+    node.local_position = PositionAtTarget()
+    node.vehicle_status = OffboardStatus()
+
+    node.step_timeout_sec = 8.0
+    node.step_speed_m_s = 1.0
+    node.position_tolerance_m = 0.15
+    node.vertical_tolerance_m = 0.15
+    node.velocity_tolerance_m_s = 0.15
+    node.stable_time_sec = 0.1
+    node.control_rate_hz = 10.0
+
+    node.trajectory_pub = FakePublisher()
+    node._now_us = lambda: 123456
+
+    node._run_executing_step(time.monotonic())
+
+    assert node.state == VlmControllerState.HOLDING
+    assert node.active_command is None
+    assert len(node.step_status_pub.messages) == 1
+
+    payload = json.loads(
+        node.step_status_pub.messages[0].data
+    )
+
+    assert payload == {
+        'command_id': 20,
+        'suggested_move': 'forward',
+        'status': 'completed',
+    }
+
+
+def test_mission_confirmation_publishes_resumed_status():
+    node, _logger = make_callback_node()
+
+    node.state = VlmControllerState.REQUEST_MISSION
+    node.active_command = VlmStepCommand(
+        command_id=21,
+        suggested_move='end',
+    )
+    node.step_plan = calculate_step_plan(
+        suggested_move='left',
+        start_x=0.0,
+        start_y=0.0,
+        start_z=-3.0,
+        yaw=0.0,
+    )
+    node.step_started_at = time.monotonic()
+    node.trajectory_pub = FakePublisher()
+    node._now_us = lambda: 123456
+    node._is_auto_mission = lambda: True
+
+    node._run_request_mission(time.monotonic())
+
+    assert node.state == VlmControllerState.MISSION
+    assert node.active_command is None
+    assert node.step_plan is None
+
+    payload = json.loads(
+        node.step_status_pub.messages[0].data
+    )
+
+    assert payload == {
+        'command_id': 21,
+        'suggested_move': 'end',
+        'status': 'mission_resumed',
+    }
+
+
+def test_telemetry_requires_good_heading():
+    node, _logger = make_callback_node()
+
+    class BadHeadingPosition(FakePosition):
+        heading_good_for_control = False
+
+    node.vehicle_status = FakeStatus()
+    node.local_position = BadHeadingPosition()
+    node.last_status_rx_at = time.monotonic()
+    node.last_position_rx_at = time.monotonic()
+    node.telemetry_timeout_sec = 1.5
+
+    assert not node._telemetry_ready()
+
+
+def test_trajectory_setpoint_contains_position_and_velocity():
+    node, _logger = make_callback_node()
+
+    node.trajectory_pub = FakePublisher()
+    node._now_us = lambda: 123456
+
+    node._publish_trajectory_setpoint(
+        x=1.0,
+        y=2.0,
+        z=-3.0,
+        vx=0.5,
+        vy=-0.25,
+        vz=0.0,
+        yaw=0.75,
+    )
+
+    message = node.trajectory_pub.messages[0]
+
+    assert list(message.position) == pytest.approx(
+        [1.0, 2.0, -3.0]
+    )
+    assert list(message.velocity) == pytest.approx(
+        [0.5, -0.25, 0.0]
+    )
+    assert message.yaw == pytest.approx(0.75)

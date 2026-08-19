@@ -30,6 +30,10 @@ setup(
             'px4_vla_bridge.legacy_command_node:main',
             'bridge_mavlink = '
             'px4_vla_bridge.bridge_mavlink_node:main',
+            'vlm_step_controller = '
+            'px4_vla_bridge.vlm_step_controller:main',
+            'vlm_fake_px4 = '
+            'px4_vla_bridge.vlm_fake_px4_node:main',
         ],
     },
 )
