@@ -4,6 +4,7 @@ vlm_step_controller:
 
     px4_topic_prefix: /fmu
     control_rate_hz: 20.0
+    status_publish_rate_hz: 2.0
 
     prestream_duration_sec: 1.2
     command_retry_sec: 0.5

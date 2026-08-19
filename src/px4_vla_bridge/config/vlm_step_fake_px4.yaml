@@ -5,6 +5,7 @@ vlm_step_controller:
     # Test-only isolated topics. Never controls the real /fmu.
     px4_topic_prefix: /fake_fmu
     control_rate_hz: 20.0
+    status_publish_rate_hz: 2.0
 
     prestream_duration_sec: 1.2
     command_retry_sec: 0.5

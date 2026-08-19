@@ -78,6 +78,7 @@ def make_callback_node():
 
     node.last_command_id = 0
     node.status_cache = {}
+    node.last_failure_reason = None
     node.step_status_pub = FakePublisher()
 
     logger = FakeLogger()
@@ -1006,3 +1007,132 @@ def test_status_cache_keeps_only_latest_32_ids():
     assert max(node.status_cache) == 33
     assert 1 not in node.status_cache
     assert node.last_command_id == 33
+
+def test_controller_status_contains_runtime_snapshot():
+    node, _logger = make_callback_node()
+
+    class OffboardStatus(FakeStatus):
+        nav_state = VehicleStatus.NAVIGATION_STATE_OFFBOARD
+
+    node.execution_enabled = True
+    node.state = VlmControllerState.EXECUTING_STEP
+    node.active_command = VlmStepCommand(
+        command_id=80,
+        suggested_move='forward',
+    )
+    node.last_command_id = 80
+    node.vehicle_status = OffboardStatus()
+    node.local_position = FakePosition()
+    node.step_plan = calculate_step_plan(
+        suggested_move='forward',
+        start_x=0.0,
+        start_y=0.0,
+        start_z=-3.0,
+        yaw=0.0,
+    )
+    node.last_failure_reason = None
+
+    node._now_us = lambda: 123456
+    node._telemetry_ready = lambda: True
+
+    node.controller_status_pub = FakePublisher()
+    node._publish_controller_status()
+
+    assert len(node.controller_status_pub.messages) == 1
+
+    payload = json.loads(
+        node.controller_status_pub.messages[0].data
+    )
+
+    assert payload == {
+        'timestamp_us': 123456,
+        'state': 'EXECUTING_STEP',
+        'execution_enabled': True,
+        'telemetry_ready': True,
+        'armed': True,
+        'nav_state': (
+            VehicleStatus.NAVIGATION_STATE_OFFBOARD
+        ),
+        'offboard': True,
+        'auto_mission': False,
+        'active_command': {
+            'command_id': 80,
+            'suggested_move': 'forward',
+        },
+        'last_command_id': 80,
+        'current_position': {
+            'x': 0.0,
+            'y': 0.0,
+            'z': -3.0,
+            'vx': 0.0,
+            'vy': 0.0,
+            'vz': 0.0,
+            'heading': 0.0,
+        },
+        'step_target': {
+            'x': 1.0,
+            'y': 0.0,
+            'z': -3.0,
+            'yaw': 0.0,
+        },
+        'last_failure_reason': None,
+    }
+
+
+def test_controller_status_handles_missing_telemetry():
+    node, _logger = make_callback_node()
+
+    node.execution_enabled = False
+    node.vehicle_status = None
+    node.local_position = None
+    node.step_plan = None
+    node._now_us = lambda: 654321
+    node._telemetry_ready = lambda: False
+
+    payload = node._build_controller_status_payload()
+
+    assert payload == {
+        'timestamp_us': 654321,
+        'state': 'MISSION',
+        'execution_enabled': False,
+        'telemetry_ready': False,
+        'armed': False,
+        'nav_state': None,
+        'offboard': False,
+        'auto_mission': False,
+        'active_command': None,
+        'last_command_id': 0,
+        'current_position': None,
+        'step_target': None,
+        'last_failure_reason': None,
+    }
+
+
+def test_failure_reason_clears_when_new_command_is_accepted():
+    node, _logger = make_callback_node()
+
+    failed_command = VlmStepCommand(
+        command_id=81,
+        suggested_move='left',
+    )
+    node._publish_failed_status(
+        failed_command,
+        'test_failure',
+    )
+
+    assert node.last_failure_reason == 'test_failure'
+
+    node.execution_enabled = True
+    node._telemetry_ready = lambda: True
+    node._is_armed = lambda: True
+    node._is_auto_mission = lambda: True
+
+    node._vlm_result_callback(
+        FakeMsg(
+            '{"command_id":82,'
+            '"suggested_move":"right"}'
+        )
+    )
+
+    assert node.state == VlmControllerState.REQUEST_OFFBOARD
+    assert node.last_failure_reason is None

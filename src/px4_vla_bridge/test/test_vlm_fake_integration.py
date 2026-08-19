@@ -21,6 +21,7 @@ class IntegrationProbe(Node):
         super().__init__('vlm_integration_probe')
 
         self.statuses = []
+        self.controller_statuses = []
 
         self.command_pub = self.create_publisher(
             String,
@@ -33,9 +34,20 @@ class IntegrationProbe(Node):
             self._status_callback,
             10,
         )
+        self.create_subscription(
+            String,
+            '/vlm/controller_status',
+            self._controller_status_callback,
+            10,
+        )
 
     def _status_callback(self, msg):
         self.statuses.append(
+            json.loads(msg.data)
+        )
+
+    def _controller_status_callback(self, msg):
+        self.controller_statuses.append(
             json.loads(msg.data)
         )
 
@@ -114,6 +126,10 @@ def test_complete_vlm_fake_px4_sequence():
                 Parameter(
                     'control_rate_hz',
                     value=50.0,
+                ),
+                Parameter(
+                    'status_publish_rate_hz',
+                    value=20.0,
                 ),
                 Parameter(
                     'prestream_duration_sec',
@@ -316,6 +332,63 @@ def test_complete_vlm_fake_px4_sequence():
 
         assert fake_px4.nav_state == (
             VehicleStatus.NAVIGATION_STATE_AUTO_MISSION
+        )
+
+        wait_until(
+            lambda: any(
+                payload.get('state') == 'MISSION'
+                and payload.get('last_command_id') == 4
+                for payload in probe.controller_statuses
+            )
+        )
+
+        final_controller_status = next(
+            payload
+            for payload in reversed(
+                probe.controller_statuses
+            )
+            if payload.get('state') == 'MISSION'
+            and payload.get('last_command_id') == 4
+        )
+
+        assert final_controller_status[
+            'execution_enabled'
+        ] is True
+        assert final_controller_status[
+            'telemetry_ready'
+        ] is True
+        assert final_controller_status['armed'] is True
+        assert final_controller_status['nav_state'] == (
+            VehicleStatus.NAVIGATION_STATE_AUTO_MISSION
+        )
+        assert final_controller_status['offboard'] is False
+        assert final_controller_status[
+            'auto_mission'
+        ] is True
+        assert final_controller_status[
+            'active_command'
+        ] is None
+        assert final_controller_status[
+            'step_target'
+        ] is None
+        assert final_controller_status[
+            'last_failure_reason'
+        ] is None
+
+        position = final_controller_status[
+            'current_position'
+        ]
+        assert position['x'] == pytest.approx(
+            1.0,
+            abs=0.01,
+        )
+        assert position['y'] == pytest.approx(
+            0.0,
+            abs=0.01,
+        )
+        assert position['z'] == pytest.approx(
+            -3.0,
+            abs=0.01,
         )
 
         assert [

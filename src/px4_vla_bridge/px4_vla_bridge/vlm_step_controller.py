@@ -102,6 +102,11 @@ class VlmStepController(Node):
             '/vlm/step_status',
             model_qos,
         )
+        self.controller_status_pub = self.create_publisher(
+            String,
+            '/vlm/controller_status',
+            model_qos,
+        )
 
         self.create_subscription(
             String,
@@ -152,6 +157,7 @@ class VlmStepController(Node):
 
         self.last_command_id = 0
         self.status_cache: dict[int, str] = {}
+        self.last_failure_reason: Optional[str] = None
 
         self.heartbeat_started_at: Optional[float] = None
         self.last_vehicle_command_at = 0.0
@@ -159,6 +165,10 @@ class VlmStepController(Node):
         self.timer = self.create_timer(
             1.0 / self.control_rate_hz,
             self._control_tick,
+        )
+        self.status_timer = self.create_timer(
+            1.0 / self.status_publish_rate_hz,
+            self._publish_controller_status,
         )
 
         if self.execution_enabled:
@@ -175,6 +185,7 @@ class VlmStepController(Node):
         self.declare_parameter('execution_enabled', False)
         self.declare_parameter('px4_topic_prefix', '/fmu')
         self.declare_parameter('control_rate_hz', 20.0)
+        self.declare_parameter('status_publish_rate_hz', 2.0)
         self.declare_parameter('prestream_duration_sec', 1.2)
         self.declare_parameter('command_retry_sec', 0.5)
         self.declare_parameter('telemetry_timeout_sec', 1.5)
@@ -201,6 +212,9 @@ class VlmStepController(Node):
             value('px4_topic_prefix')
         ).rstrip('/')
         self.control_rate_hz = float(value('control_rate_hz'))
+        self.status_publish_rate_hz = float(
+            value('status_publish_rate_hz')
+        )
         self.prestream_duration_sec = float(
             value('prestream_duration_sec')
         )
@@ -242,6 +256,9 @@ class VlmStepController(Node):
     def _validate_parameters(self) -> None:
         positive = {
             'control_rate_hz': self.control_rate_hz,
+            'status_publish_rate_hz': (
+                self.status_publish_rate_hz
+            ),
             'prestream_duration_sec': self.prestream_duration_sec,
             'command_retry_sec': self.command_retry_sec,
             'telemetry_timeout_sec': self.telemetry_timeout_sec,
@@ -454,6 +471,7 @@ class VlmStepController(Node):
             )
             return
 
+        self.last_failure_reason = None
         self.active_command = command
         self.last_command_id = command.command_id
         self.stable_cycles = 0
@@ -515,6 +533,7 @@ class VlmStepController(Node):
             )
             return
 
+        self.last_failure_reason = None
         self.active_command = command
         self.last_command_id = command.command_id
         self._transition(
@@ -881,6 +900,79 @@ class VlmStepController(Node):
         self.vehicle_command_pub.publish(msg)
         self.last_vehicle_command_at = time.monotonic()
 
+    def _build_controller_status_payload(
+        self,
+    ) -> dict[str, object]:
+        telemetry_ready = self._telemetry_ready()
+
+        active_command = None
+        if self.active_command is not None:
+            active_command = {
+                'command_id': self.active_command.command_id,
+                'suggested_move': (
+                    self.active_command.suggested_move
+                ),
+            }
+
+        current_position = None
+        if (
+            telemetry_ready
+            and self.local_position is not None
+        ):
+            current_position = {
+                'x': float(self.local_position.x),
+                'y': float(self.local_position.y),
+                'z': float(self.local_position.z),
+                'vx': float(self.local_position.vx),
+                'vy': float(self.local_position.vy),
+                'vz': float(self.local_position.vz),
+                'heading': float(
+                    self.local_position.heading
+                ),
+            }
+
+        step_target = None
+        if self.step_plan is not None:
+            step_target = {
+                'x': float(self.step_plan.target_x),
+                'y': float(self.step_plan.target_y),
+                'z': float(self.step_plan.target_z),
+                'yaw': float(self.step_plan.yaw),
+            }
+
+        nav_state = None
+        if self.vehicle_status is not None:
+            nav_state = int(
+                self.vehicle_status.nav_state
+            )
+
+        return {
+            'timestamp_us': self._now_us(),
+            'state': self.state.value,
+            'execution_enabled': self.execution_enabled,
+            'telemetry_ready': telemetry_ready,
+            'armed': self._is_armed(),
+            'nav_state': nav_state,
+            'offboard': self._is_offboard(),
+            'auto_mission': self._is_auto_mission(),
+            'active_command': active_command,
+            'last_command_id': self.last_command_id,
+            'current_position': current_position,
+            'step_target': step_target,
+            'last_failure_reason': (
+                self.last_failure_reason
+            ),
+        }
+
+    def _publish_controller_status(self) -> None:
+        msg = String()
+        msg.data = json.dumps(
+            self._build_controller_status_payload(),
+            separators=(',', ':'),
+            allow_nan=False,
+        )
+        self.controller_status_pub.publish(msg)
+
     def _publish_status(
         self,
         command: VlmStepCommand,
@@ -916,6 +1008,8 @@ class VlmStepController(Node):
         *,
         cache: bool = True,
     ) -> None:
+        self.last_failure_reason = reason
+
         if cache:
             self._publish_status(
                 command,
