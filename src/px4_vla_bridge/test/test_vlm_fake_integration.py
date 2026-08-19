@@ -172,6 +172,11 @@ def test_complete_vlm_fake_px4_sequence():
         time.sleep(0.2)
 
         probe.publish_command(1, 'right')
+
+        # Retransmission while the first command is still active
+        # must not start a second movement.
+        probe.publish_command(1, 'right')
+
         wait_until(
             lambda: find_status(
                 probe,
@@ -191,6 +196,57 @@ def test_complete_vlm_fake_px4_sequence():
         )
         assert fake_px4.z == pytest.approx(
             -3.0,
+            abs=0.01,
+        )
+
+        # The active duplicate must not produce another completion
+        # or move the vehicle twice.
+        assert len(probe.statuses) == 1
+
+        status_count = len(probe.statuses)
+        probe.publish_command(1, 'right')
+
+        wait_until(
+            lambda: len(probe.statuses) >= status_count + 1
+        )
+
+        assert probe.statuses[-1] == {
+            'command_id': 1,
+            'suggested_move': 'right',
+            'status': 'completed',
+        }
+
+        assert fake_px4.x == pytest.approx(
+            0.0,
+            abs=0.01,
+        )
+        assert fake_px4.y == pytest.approx(
+            1.0,
+            abs=0.01,
+        )
+
+        status_count = len(probe.statuses)
+        probe.publish_command(1, 'left')
+
+        wait_until(
+            lambda: len(probe.statuses) >= status_count + 1
+        )
+
+        assert probe.statuses[-1] == {
+            'command_id': 1,
+            'suggested_move': 'left',
+            'status': 'failed',
+            'reason': 'command_id_conflict',
+        }
+
+        # A conflicting retransmission must not alter position.
+        time.sleep(0.2)
+        assert fake_px4.x == pytest.approx(
+            0.0,
+            abs=0.01,
+        )
+        assert fake_px4.y == pytest.approx(
+            1.0,
             abs=0.01,
         )
 
@@ -270,6 +326,8 @@ def test_complete_vlm_fake_px4_sequence():
             for payload in probe.statuses
         ] == [
             (1, 'completed'),
+            (1, 'completed'),
+            (1, 'failed'),
             (2, 'completed'),
             (3, 'completed'),
             (4, 'mission_resumed'),

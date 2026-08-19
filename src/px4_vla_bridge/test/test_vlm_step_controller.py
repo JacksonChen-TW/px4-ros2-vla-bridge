@@ -885,3 +885,124 @@ def test_end_rejects_when_offboard_is_not_active():
         'status': 'failed',
         'reason': 'offboard_not_active',
     }
+
+def test_cached_command_id_conflict_is_rejected():
+    node, _logger = make_callback_node()
+
+    cached = (
+        '{"command_id":60,"suggested_move":"right",'
+        '"status":"completed"}'
+    )
+    node.last_command_id = 60
+    node.status_cache[60] = cached
+
+    node._vlm_result_callback(
+        FakeMsg(
+            '{"command_id":60,'
+            '"suggested_move":"left"}'
+        )
+    )
+
+    assert _last_status_payload(node) == {
+        'command_id': 60,
+        'suggested_move': 'left',
+        'status': 'failed',
+        'reason': 'command_id_conflict',
+    }
+    assert node.status_cache[60] == cached
+    assert node.last_command_id == 60
+
+
+def test_repeated_active_command_is_ignored():
+    node, _logger = make_callback_node()
+
+    command = VlmStepCommand(
+        command_id=61,
+        suggested_move='forward',
+    )
+    node.execution_enabled = True
+    node.state = VlmControllerState.EXECUTING_STEP
+    node.active_command = command
+    node.last_command_id = 61
+
+    node._vlm_result_callback(
+        FakeMsg(
+            '{"command_id":61,'
+            '"suggested_move":"forward"}'
+        )
+    )
+
+    assert node.state == VlmControllerState.EXECUTING_STEP
+    assert node.active_command == command
+    assert node.step_status_pub.messages == []
+
+
+def test_active_command_id_conflict_fails_active_step():
+    node, _logger = make_callback_node()
+
+    node.execution_enabled = True
+    node.state = VlmControllerState.EXECUTING_STEP
+    node.active_command = VlmStepCommand(
+        command_id=62,
+        suggested_move='left',
+    )
+    node.last_command_id = 62
+
+    node._vlm_result_callback(
+        FakeMsg(
+            '{"command_id":62,'
+            '"suggested_move":"right"}'
+        )
+    )
+
+    assert node.state == VlmControllerState.ERROR
+    assert node.active_command is None
+    assert _last_status_payload(node) == {
+        'command_id': 62,
+        'suggested_move': 'left',
+        'status': 'failed',
+        'reason': 'command_id_conflict',
+    }
+
+
+def test_uncached_older_command_id_is_rejected_as_stale():
+    node, _logger = make_callback_node()
+
+    node.execution_enabled = True
+    node.last_command_id = 70
+
+    node._vlm_result_callback(
+        FakeMsg(
+            '{"command_id":69,'
+            '"suggested_move":"forward"}'
+        )
+    )
+
+    assert node.state == VlmControllerState.MISSION
+    assert node.active_command is None
+    assert node.last_command_id == 70
+    assert _last_status_payload(node) == {
+        'command_id': 69,
+        'suggested_move': 'forward',
+        'status': 'failed',
+        'reason': 'stale_command_id',
+    }
+
+
+def test_status_cache_keeps_only_latest_32_ids():
+    node, _logger = make_callback_node()
+
+    for command_id in range(1, 34):
+        node._publish_status(
+            VlmStepCommand(
+                command_id=command_id,
+                suggested_move='right',
+            ),
+            status='completed',
+        )
+
+    assert len(node.status_cache) == 32
+    assert min(node.status_cache) == 2
+    assert max(node.status_cache) == 33
+    assert 1 not in node.status_cache
+    assert node.last_command_id == 33

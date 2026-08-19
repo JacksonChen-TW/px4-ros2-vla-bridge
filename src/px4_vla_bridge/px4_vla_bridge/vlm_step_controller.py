@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from enum import Enum
+import json
 import math
 import time
 from typing import Optional
@@ -341,6 +342,24 @@ class VlmStepController(Node):
 
         cached = self.status_cache.get(command.command_id)
         if cached is not None:
+            try:
+                cached_move = json.loads(
+                    cached
+                ).get('suggested_move')
+            except (
+                json.JSONDecodeError,
+                AttributeError,
+            ):
+                cached_move = None
+
+            if cached_move != command.suggested_move:
+                self._publish_failed_status(
+                    command,
+                    'command_id_conflict',
+                    cache=False,
+                )
+                return
+
             response = String()
             response.data = cached
             self.step_status_pub.publish(response)
@@ -355,9 +374,17 @@ class VlmStepController(Node):
             and command.command_id
             == self.active_command.command_id
         ):
-            self.get_logger().info(
-                'Repeated active command ignored.'
-            )
+            if (
+                command.suggested_move
+                != self.active_command.suggested_move
+            ):
+                self._fail_active_command(
+                    'command_id_conflict'
+                )
+            else:
+                self.get_logger().info(
+                    'Repeated active command ignored.'
+                )
             return
 
         if command.command_id <= self.last_command_id:
@@ -886,12 +913,26 @@ class VlmStepController(Node):
         self,
         command: VlmStepCommand,
         reason: str,
+        *,
+        cache: bool = True,
     ) -> None:
-        self._publish_status(
-            command,
-            status='failed',
-            reason=reason,
-        )
+        if cache:
+            self._publish_status(
+                command,
+                status='failed',
+                reason=reason,
+            )
+        else:
+            text = build_vlm_step_status(
+                command_id=command.command_id,
+                suggested_move=command.suggested_move,
+                status='failed',
+                reason=reason,
+            )
+            msg = String()
+            msg.data = text
+            self.step_status_pub.publish(msg)
+
         self.get_logger().warning(
             'VLM command failed: '
             f'id={command.command_id}, '
