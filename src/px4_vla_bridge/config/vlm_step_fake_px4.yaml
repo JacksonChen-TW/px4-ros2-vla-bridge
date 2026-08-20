@@ -26,3 +26,9 @@ vlm_step_controller:
     target_component: 1
     source_system: 1
     source_component: 1
+
+vlm_fake_px4:
+  ros__parameters:
+    # Test-only isolated topics. Never use /fmu here.
+    px4_topic_prefix: /fake_fmu
+    publish_rate_hz: 20.0
