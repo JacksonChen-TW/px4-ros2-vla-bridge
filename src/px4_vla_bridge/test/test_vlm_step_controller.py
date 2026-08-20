@@ -8,12 +8,17 @@ from px4_msgs.msg import (
     VehicleStatus,
 )
 
+from std_srvs.srv import Trigger
+
 from px4_vla_bridge.vlm_step_controller import (
     VlmControllerState,
     VlmStepController,
 )
 from px4_vla_bridge.vlm_step_schema import VlmStepCommand
-from px4_vla_bridge.vlm_step_state import calculate_step_plan
+from px4_vla_bridge.vlm_step_state import (
+    HoldSetpoint,
+    calculate_step_plan,
+)
 
 
 class FakePublisher:
@@ -73,6 +78,7 @@ def make_callback_node():
 
     node.active_command = None
     node.step_plan = None
+    node.hold_setpoint = None
     node.step_started_at = None
     node.stable_cycles = 0
 
@@ -145,16 +151,10 @@ def test_cached_status_is_republished_for_duplicate():
     assert node.step_status_pub.messages[0].data == cached
 
 
-def test_first_movement_requests_offboard():
+def test_first_movement_requires_started_session():
     node, _logger = make_callback_node()
 
     node.execution_enabled = True
-    node.step_distance_m = 1.0
-    node.local_position = FakePosition()
-
-    node._telemetry_ready = lambda: True
-    node._is_armed = lambda: True
-    node._is_auto_mission = lambda: True
 
     node._vlm_result_callback(
         FakeMsg(
@@ -163,54 +163,21 @@ def test_first_movement_requests_offboard():
         )
     )
 
-    assert node.state == VlmControllerState.REQUEST_OFFBOARD
-    assert node.active_command == VlmStepCommand(
-        command_id=10,
-        suggested_move='right',
-    )
-    assert node.step_plan is None
-    assert node.step_started_at is None
+    assert node.state == VlmControllerState.MISSION
+    assert node.active_command is None
+    assert _last_status_payload(node) == {
+        'command_id': 10,
+        'suggested_move': 'right',
+        'status': 'failed',
+        'reason': 'session_not_started',
+    }
 
 
-def test_offboard_confirmation_captures_latest_pose():
-    node, _logger = make_callback_node()
-
-    class LatestPosition(FakePosition):
-        x = 5.0
-        y = 7.0
-        z = -3.0
-        heading = 0.0
-
-    node.state = VlmControllerState.REQUEST_OFFBOARD
-    node.active_command = VlmStepCommand(
-        command_id=10,
-        suggested_move='forward',
-    )
-    node.local_position = LatestPosition()
-    node.step_plan = None
-    node.step_distance_m = 1.0
-    node.stable_cycles = 0
-
-    node.trajectory_pub = FakePublisher()
-    node._now_us = lambda: 123456
-    node._is_offboard = lambda: True
-
-    now = time.monotonic()
-    node._run_request_offboard(now)
-
-    assert node.state == VlmControllerState.EXECUTING_STEP
-    assert node.step_started_at == now
-    assert node.step_plan.start_x == pytest.approx(5.0)
-    assert node.step_plan.start_y == pytest.approx(7.0)
-    assert node.step_plan.target_x == pytest.approx(6.0)
-    assert node.step_plan.target_y == pytest.approx(7.0)
-
-
-def test_next_movement_starts_from_holding():
+def test_next_movement_starts_from_waiting_vlm():
     node, _logger = make_callback_node()
 
     node.execution_enabled = True
-    node.state = VlmControllerState.HOLDING
+    node.state = VlmControllerState.WAITING_VLM
     node.step_distance_m = 1.0
     node.local_position = FakePosition()
 
@@ -231,11 +198,11 @@ def test_next_movement_starts_from_holding():
     assert node.step_plan.target_y == pytest.approx(0.0)
 
 
-def test_end_from_holding_requests_mission():
+def test_end_from_waiting_vlm_requests_mission():
     node, _logger = make_callback_node()
 
     node.execution_enabled = True
-    node.state = VlmControllerState.HOLDING
+    node.state = VlmControllerState.WAITING_VLM
 
     node._telemetry_ready = lambda: True
     node._is_armed = lambda: True
@@ -255,7 +222,7 @@ def test_end_from_holding_requests_mission():
     )
 
 
-def test_end_outside_holding_is_rejected():
+def test_end_outside_waiting_vlm_is_rejected():
     node, _logger = make_callback_node()
 
     node.execution_enabled = True
@@ -272,11 +239,11 @@ def test_end_outside_holding_is_rejected():
     )
 
     assert payload['status'] == 'failed'
-    assert payload['reason'] == 'end_requires_holding_state'
+    assert payload['reason'] == 'end_requires_waiting_vlm_state'
     assert node.state == VlmControllerState.MISSION
 
 
-def test_executing_step_completes_and_enters_holding():
+def test_executing_step_completes_and_enters_waiting_vlm():
     node, _logger = make_callback_node()
 
     plan = calculate_step_plan(
@@ -319,7 +286,7 @@ def test_executing_step_completes_and_enters_holding():
 
     node._run_executing_step(time.monotonic())
 
-    assert node.state == VlmControllerState.HOLDING
+    assert node.state == VlmControllerState.WAITING_VLM
     assert node.active_command is None
     assert len(node.step_status_pub.messages) == 1
 
@@ -418,10 +385,12 @@ def _last_status_payload(node):
     return json.loads(node.step_status_pub.messages[-1].data)
 
 
-def test_initial_command_rejects_missing_telemetry():
+
+def test_waiting_vlm_rejects_missing_telemetry():
     node, _logger = make_callback_node()
 
     node.execution_enabled = True
+    node.state = VlmControllerState.WAITING_VLM
     node._telemetry_ready = lambda: False
 
     node._vlm_result_callback(
@@ -431,7 +400,7 @@ def test_initial_command_rejects_missing_telemetry():
         )
     )
 
-    assert node.state == VlmControllerState.MISSION
+    assert node.state == VlmControllerState.WAITING_VLM
     assert node.active_command is None
     assert _last_status_payload(node) == {
         'command_id': 20,
@@ -441,10 +410,11 @@ def test_initial_command_rejects_missing_telemetry():
     }
 
 
-def test_initial_command_rejects_unarmed_vehicle():
+def test_waiting_vlm_rejects_unarmed_vehicle():
     node, _logger = make_callback_node()
 
     node.execution_enabled = True
+    node.state = VlmControllerState.WAITING_VLM
     node._telemetry_ready = lambda: True
     node._is_armed = lambda: False
 
@@ -455,7 +425,7 @@ def test_initial_command_rejects_unarmed_vehicle():
         )
     )
 
-    assert node.state == VlmControllerState.MISSION
+    assert node.state == VlmControllerState.WAITING_VLM
     assert node.active_command is None
     assert _last_status_payload(node) == {
         'command_id': 21,
@@ -465,13 +435,14 @@ def test_initial_command_rejects_unarmed_vehicle():
     }
 
 
-def test_initial_command_rejects_vehicle_not_in_mission():
+def test_waiting_vlm_rejects_when_offboard_is_not_active():
     node, _logger = make_callback_node()
 
     node.execution_enabled = True
+    node.state = VlmControllerState.WAITING_VLM
     node._telemetry_ready = lambda: True
     node._is_armed = lambda: True
-    node._is_auto_mission = lambda: False
+    node._is_offboard = lambda: False
 
     node._vlm_result_callback(
         FakeMsg(
@@ -480,15 +451,14 @@ def test_initial_command_rejects_vehicle_not_in_mission():
         )
     )
 
-    assert node.state == VlmControllerState.MISSION
+    assert node.state == VlmControllerState.WAITING_VLM
     assert node.active_command is None
     assert _last_status_payload(node) == {
         'command_id': 22,
         'suggested_move': 'right',
         'status': 'failed',
-        'reason': 'vehicle_not_in_mission',
+        'reason': 'offboard_not_active',
     }
-
 
 def test_new_command_is_rejected_while_controller_busy():
     node, _logger = make_callback_node()
@@ -613,11 +583,11 @@ def test_active_command_fails_when_telemetry_times_out():
         'reason': 'telemetry_timeout',
     }
 
-def test_holding_enters_error_when_vehicle_disarms():
+def test_waiting_vlm_enters_error_when_vehicle_disarms():
     node, logger = make_callback_node()
 
     node.execution_enabled = True
-    node.state = VlmControllerState.HOLDING
+    node.state = VlmControllerState.WAITING_VLM
     node.heartbeat_started_at = None
 
     node._telemetry_ready = lambda now=None: True
@@ -631,11 +601,11 @@ def test_holding_enters_error_when_vehicle_disarms():
     assert 'vehicle_disarmed' in logger.info_messages[-1]
 
 
-def test_holding_enters_error_when_offboard_is_lost():
+def test_waiting_vlm_enters_error_when_offboard_is_lost():
     node, logger = make_callback_node()
 
     node.execution_enabled = True
-    node.state = VlmControllerState.HOLDING
+    node.state = VlmControllerState.WAITING_VLM
     node.heartbeat_started_at = None
 
     node._telemetry_ready = lambda now=None: True
@@ -817,7 +787,7 @@ def test_end_rejects_missing_telemetry():
     node, _logger = make_callback_node()
 
     node.execution_enabled = True
-    node.state = VlmControllerState.HOLDING
+    node.state = VlmControllerState.WAITING_VLM
     node._telemetry_ready = lambda: False
 
     node._vlm_result_callback(
@@ -827,7 +797,7 @@ def test_end_rejects_missing_telemetry():
         )
     )
 
-    assert node.state == VlmControllerState.HOLDING
+    assert node.state == VlmControllerState.WAITING_VLM
     assert node.active_command is None
     assert _last_status_payload(node) == {
         'command_id': 50,
@@ -841,7 +811,7 @@ def test_end_rejects_unarmed_vehicle():
     node, _logger = make_callback_node()
 
     node.execution_enabled = True
-    node.state = VlmControllerState.HOLDING
+    node.state = VlmControllerState.WAITING_VLM
     node._telemetry_ready = lambda: True
     node._is_armed = lambda: False
 
@@ -852,7 +822,7 @@ def test_end_rejects_unarmed_vehicle():
         )
     )
 
-    assert node.state == VlmControllerState.HOLDING
+    assert node.state == VlmControllerState.WAITING_VLM
     assert node.active_command is None
     assert _last_status_payload(node) == {
         'command_id': 51,
@@ -866,7 +836,7 @@ def test_end_rejects_when_offboard_is_not_active():
     node, _logger = make_callback_node()
 
     node.execution_enabled = True
-    node.state = VlmControllerState.HOLDING
+    node.state = VlmControllerState.WAITING_VLM
     node._telemetry_ready = lambda: True
     node._is_armed = lambda: True
     node._is_offboard = lambda: False
@@ -878,7 +848,7 @@ def test_end_rejects_when_offboard_is_not_active():
         )
     )
 
-    assert node.state == VlmControllerState.HOLDING
+    assert node.state == VlmControllerState.WAITING_VLM
     assert node.active_command is None
     assert _last_status_payload(node) == {
         'command_id': 52,
@@ -1047,6 +1017,7 @@ def test_controller_status_contains_runtime_snapshot():
     assert payload == {
         'timestamp_us': 123456,
         'state': 'EXECUTING_STEP',
+        'ready_for_vlm': False,
         'execution_enabled': True,
         'telemetry_ready': True,
         'armed': True,
@@ -1075,6 +1046,7 @@ def test_controller_status_contains_runtime_snapshot():
             'z': -3.0,
             'yaw': 0.0,
         },
+        'hold_target': None,
         'last_failure_reason': None,
     }
 
@@ -1094,6 +1066,7 @@ def test_controller_status_handles_missing_telemetry():
     assert payload == {
         'timestamp_us': 654321,
         'state': 'MISSION',
+        'ready_for_vlm': False,
         'execution_enabled': False,
         'telemetry_ready': False,
         'armed': False,
@@ -1104,8 +1077,10 @@ def test_controller_status_handles_missing_telemetry():
         'last_command_id': 0,
         'current_position': None,
         'step_target': None,
+        'hold_target': None,
         'last_failure_reason': None,
     }
+
 
 
 def test_failure_reason_clears_when_new_command_is_accepted():
@@ -1123,9 +1098,13 @@ def test_failure_reason_clears_when_new_command_is_accepted():
     assert node.last_failure_reason == 'test_failure'
 
     node.execution_enabled = True
+    node.state = VlmControllerState.WAITING_VLM
+    node.local_position = FakePosition()
+    node.step_distance_m = 1.0
+
     node._telemetry_ready = lambda: True
     node._is_armed = lambda: True
-    node._is_auto_mission = lambda: True
+    node._is_offboard = lambda: True
 
     node._vlm_result_callback(
         FakeMsg(
@@ -1134,5 +1113,228 @@ def test_failure_reason_clears_when_new_command_is_accepted():
         )
     )
 
-    assert node.state == VlmControllerState.REQUEST_OFFBOARD
+    assert node.state == VlmControllerState.EXECUTING_STEP
+    assert node.active_command == VlmStepCommand(
+        command_id=82,
+        suggested_move='right',
+    )
     assert node.last_failure_reason is None
+
+def test_start_session_accepts_ready_auto_mission():
+    node, _logger = make_callback_node()
+
+    node.execution_enabled = True
+    node._telemetry_ready = lambda: True
+    node._is_armed = lambda: True
+    node._is_auto_mission = lambda: True
+
+    response = node._start_session_service(
+        Trigger.Request(),
+        Trigger.Response(),
+    )
+
+    assert response.success is True
+    assert 'WAITING_VLM' in response.message
+    assert node.state == VlmControllerState.REQUEST_OFFBOARD
+    assert node.active_command is None
+    assert node.step_plan is None
+    assert node.hold_setpoint is None
+    assert node.last_failure_reason is None
+
+
+@pytest.mark.parametrize(
+    'failure_case,expected_text',
+    [
+        ('disabled', 'execution is disabled'),
+        ('wrong_state', 'WAITING_VLM'),
+        ('telemetry', 'telemetry is not ready'),
+        ('unarmed', 'vehicle is not armed'),
+        ('not_mission', 'AUTO.MISSION'),
+    ],
+)
+def test_start_session_rejects_invalid_prerequisite(
+    failure_case,
+    expected_text,
+):
+    node, _logger = make_callback_node()
+
+    node.execution_enabled = True
+    node._telemetry_ready = lambda: True
+    node._is_armed = lambda: True
+    node._is_auto_mission = lambda: True
+
+    if failure_case == 'disabled':
+        node.execution_enabled = False
+    elif failure_case == 'wrong_state':
+        node.state = VlmControllerState.WAITING_VLM
+    elif failure_case == 'telemetry':
+        node._telemetry_ready = lambda: False
+    elif failure_case == 'unarmed':
+        node._is_armed = lambda: False
+    elif failure_case == 'not_mission':
+        node._is_auto_mission = lambda: False
+
+    original_state = node.state
+
+    response = node._start_session_service(
+        Trigger.Request(),
+        Trigger.Response(),
+    )
+
+    assert response.success is False
+    assert expected_text in response.message
+    assert node.state == original_state
+    assert node.active_command is None
+    assert node.hold_setpoint is None
+
+
+def test_offboard_confirmation_captures_fixed_hold():
+    node, _logger = make_callback_node()
+
+    class LatestPosition(FakePosition):
+        x = 5.0
+        y = -2.0
+        z = -4.0
+        heading = 0.75
+
+    node.execution_enabled = True
+    node.state = VlmControllerState.REQUEST_OFFBOARD
+    node.active_command = None
+    node.local_position = LatestPosition()
+    node.step_plan = None
+    node.hold_setpoint = None
+    node.trajectory_pub = FakePublisher()
+    node._now_us = lambda: 123456
+    node._is_offboard = lambda: True
+
+    node._run_request_offboard(time.monotonic())
+
+    assert node.state == VlmControllerState.WAITING_VLM
+    assert node.active_command is None
+    assert node.step_plan is None
+    assert node.step_started_at is None
+    assert node.hold_setpoint == HoldSetpoint(
+        x=5.0,
+        y=-2.0,
+        z=-4.0,
+        yaw=0.75,
+    )
+
+
+def test_waiting_vlm_publishes_fixed_hold_setpoint():
+    node, _logger = make_callback_node()
+
+    node.hold_setpoint = HoldSetpoint(
+        x=5.0,
+        y=-2.0,
+        z=-4.0,
+        yaw=0.75,
+    )
+    node.trajectory_pub = FakePublisher()
+    node._now_us = lambda: 123456
+
+    node._publish_hold_setpoint()
+
+    message = node.trajectory_pub.messages[0]
+
+    assert list(message.position) == pytest.approx(
+        [5.0, -2.0, -4.0]
+    )
+    assert list(message.velocity) == pytest.approx(
+        [0.0, 0.0, 0.0]
+    )
+    assert message.yaw == pytest.approx(0.75)
+
+def test_waiting_vlm_timeout_enters_error():
+    node, _logger = make_callback_node()
+
+    node.execution_enabled = True
+    node.state = VlmControllerState.WAITING_VLM
+    node.state_entered_at = time.monotonic() - 91.0
+    node.vlm_decision_timeout_sec = 90.0
+    node.hold_setpoint = HoldSetpoint(
+        x=1.0,
+        y=2.0,
+        z=-3.0,
+        yaw=0.5,
+    )
+    node.trajectory_pub = FakePublisher()
+    node._now_us = lambda: 123456
+
+    node._run_waiting_vlm(time.monotonic())
+
+    assert node.state == VlmControllerState.ERROR
+    assert node.active_command is None
+    assert node.last_failure_reason == (
+        'vlm_decision_timeout'
+    )
+    assert node.step_status_pub.messages == []
+    assert len(node.trajectory_pub.messages) == 1
+    assert list(
+        node.trajectory_pub.messages[0].position
+    ) == pytest.approx([1.0, 2.0, -3.0])
+
+
+def test_error_continues_fixed_hold_when_offboard_is_active():
+    node, _logger = make_callback_node()
+
+    node.execution_enabled = True
+    node.state = VlmControllerState.ERROR
+    node.heartbeat_started_at = None
+    node.hold_setpoint = HoldSetpoint(
+        x=1.0,
+        y=2.0,
+        z=-3.0,
+        yaw=0.5,
+    )
+
+    node.offboard_mode_pub = FakePublisher()
+    node.trajectory_pub = FakePublisher()
+    node._now_us = lambda: 123456
+    node._telemetry_ready = lambda now=None: True
+    node._is_offboard = lambda: True
+
+    node._control_tick()
+
+    assert node.state == VlmControllerState.ERROR
+    assert len(node.offboard_mode_pub.messages) == 1
+    assert len(node.trajectory_pub.messages) == 1
+    assert list(
+        node.trajectory_pub.messages[0].position
+    ) == pytest.approx([1.0, 2.0, -3.0])
+    assert list(
+        node.trajectory_pub.messages[0].velocity
+    ) == pytest.approx([0.0, 0.0, 0.0])
+
+def test_waiting_vlm_status_reports_ready_and_hold_target():
+    node, _logger = make_callback_node()
+
+    class OffboardStatus(FakeStatus):
+        nav_state = VehicleStatus.NAVIGATION_STATE_OFFBOARD
+
+    node.execution_enabled = True
+    node.state = VlmControllerState.WAITING_VLM
+    node.vehicle_status = OffboardStatus()
+    node.local_position = FakePosition()
+    node.hold_setpoint = HoldSetpoint(
+        x=1.0,
+        y=2.0,
+        z=-3.0,
+        yaw=0.5,
+    )
+
+    node._now_us = lambda: 123456
+    node._telemetry_ready = lambda: True
+
+    payload = node._build_controller_status_payload()
+
+    assert payload['state'] == 'WAITING_VLM'
+    assert payload['ready_for_vlm'] is True
+    assert payload['armed'] is True
+    assert payload['offboard'] is True
+    assert payload['hold_target'] == {
+        'x': 1.0,
+        'y': 2.0,
+        'z': -3.0,
+        'yaw': 0.5,
+    }

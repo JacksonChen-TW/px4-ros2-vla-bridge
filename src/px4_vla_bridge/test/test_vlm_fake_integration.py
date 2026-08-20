@@ -9,9 +9,13 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.parameter import Parameter
 from std_msgs.msg import String
+from std_srvs.srv import Trigger
 
 from px4_vla_bridge.vlm_fake_px4_node import VlmFakePx4Node
-from px4_vla_bridge.vlm_step_controller import VlmStepController
+from px4_vla_bridge.vlm_step_controller import (
+    VlmControllerState,
+    VlmStepController,
+)
 
 
 class IntegrationProbe(Node):
@@ -27,6 +31,10 @@ class IntegrationProbe(Node):
             String,
             '/vlm/result',
             10,
+        )
+        self.start_session_client = self.create_client(
+            Trigger,
+            '/vlm/start_session',
         )
         self.create_subscription(
             String,
@@ -180,12 +188,79 @@ def test_complete_vlm_fake_px4_sequence():
             timeout_sec=3.0,
         )
         wait_until(
+            probe.start_session_client.service_is_ready,
+            timeout_sec=3.0,
+        )
+        wait_until(
             controller._telemetry_ready,
             timeout_sec=3.0,
         )
 
         # Allow the Offboard heartbeat pre-stream to become ready.
         time.sleep(0.2)
+
+        start_future = (
+            probe.start_session_client.call_async(
+                Trigger.Request()
+            )
+        )
+        wait_until(
+            start_future.done,
+            timeout_sec=3.0,
+        )
+
+        start_response = start_future.result()
+        assert start_response is not None
+        assert start_response.success is True
+        assert 'WAITING_VLM' in start_response.message
+
+        wait_until(
+            lambda: (
+                controller.state
+                == VlmControllerState.WAITING_VLM
+            ),
+            timeout_sec=3.0,
+        )
+
+        assert controller.active_command is None
+        assert controller.step_plan is None
+        assert controller.hold_setpoint is not None
+        assert controller.hold_setpoint.x == pytest.approx(
+            0.0,
+            abs=0.01,
+        )
+        assert controller.hold_setpoint.y == pytest.approx(
+            0.0,
+            abs=0.01,
+        )
+        assert controller.hold_setpoint.z == pytest.approx(
+            -3.0,
+            abs=0.01,
+        )
+
+        wait_until(
+            lambda: any(
+                payload.get('ready_for_vlm') is True
+                for payload in probe.controller_statuses
+            ),
+            timeout_sec=3.0,
+        )
+
+        ready_status = next(
+            payload
+            for payload in reversed(
+                probe.controller_statuses
+            )
+            if payload.get('ready_for_vlm') is True
+        )
+
+        assert ready_status['state'] == 'WAITING_VLM'
+        assert ready_status['hold_target'] == {
+            'x': 0.0,
+            'y': 0.0,
+            'z': -3.0,
+            'yaw': 0.0,
+        }
 
         probe.publish_command(1, 'right')
 
@@ -365,6 +440,9 @@ def test_complete_vlm_fake_px4_sequence():
         assert final_controller_status[
             'auto_mission'
         ] is True
+        assert final_controller_status[
+            'ready_for_vlm'
+        ] is False
         assert final_controller_status[
             'active_command'
         ] is None

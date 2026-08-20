@@ -14,6 +14,16 @@ MOVEMENT_COMMANDS = (
 
 
 @dataclass(frozen=True)
+class HoldSetpoint:
+    """Fixed local NED position used while waiting for VLM."""
+
+    x: float
+    y: float
+    z: float
+    yaw: float
+
+
+@dataclass(frozen=True)
 class StepPlan:
     """One body-relative movement converted to local NED."""
 
@@ -59,6 +69,23 @@ def _require_finite(name: str, value: float) -> float:
         )
 
     return converted
+
+
+def capture_hold_setpoint(
+    *,
+    x: float,
+    y: float,
+    z: float,
+    yaw: float,
+) -> HoldSetpoint:
+    """Validate and capture one fixed local NED hold target."""
+
+    return HoldSetpoint(
+        x=_require_finite('x', x),
+        y=_require_finite('y', y),
+        z=_require_finite('z', z),
+        yaw=_require_finite('yaw', yaw),
+    )
 
 
 def calculate_step_plan(

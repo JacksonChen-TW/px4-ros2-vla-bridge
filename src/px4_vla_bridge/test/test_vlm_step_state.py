@@ -3,8 +3,10 @@ import math
 import pytest
 
 from px4_vla_bridge.vlm_step_state import (
+    HoldSetpoint,
     calculate_step_plan,
     calculate_step_reference,
+    capture_hold_setpoint,
     step_completion_condition,
 )
 
@@ -223,3 +225,43 @@ def test_completion_condition_rejects_error_or_motion(
         current_vz=0.0,
         plan=plan,
     )
+
+def test_capture_hold_setpoint():
+    hold = capture_hold_setpoint(
+        x=1.25,
+        y=-2.5,
+        z=-3.0,
+        yaw=0.75,
+    )
+
+    assert hold == HoldSetpoint(
+        x=1.25,
+        y=-2.5,
+        z=-3.0,
+        yaw=0.75,
+    )
+
+
+@pytest.mark.parametrize(
+    'field_name,value',
+    [
+        ('x', math.nan),
+        ('y', math.inf),
+        ('z', -math.inf),
+        ('yaw', 'not-a-number'),
+    ],
+)
+def test_capture_hold_rejects_invalid_values(
+    field_name,
+    value,
+):
+    values = {
+        'x': 1.0,
+        'y': 2.0,
+        'z': -3.0,
+        'yaw': 0.5,
+    }
+    values[field_name] = value
+
+    with pytest.raises(ValueError):
+        capture_hold_setpoint(**values)

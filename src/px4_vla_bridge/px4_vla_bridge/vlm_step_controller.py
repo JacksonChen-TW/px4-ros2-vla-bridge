@@ -27,6 +27,7 @@ from rclpy.qos import (
     ReliabilityPolicy,
 )
 from std_msgs.msg import String
+from std_srvs.srv import Trigger
 
 from px4_vla_bridge.vlm_step_schema import (
     VlmStepCommand,
@@ -34,8 +35,10 @@ from px4_vla_bridge.vlm_step_schema import (
     parse_vlm_step_command,
 )
 from px4_vla_bridge.vlm_step_state import (
+    HoldSetpoint,
     StepPlan,
     calculate_step_plan,
+    capture_hold_setpoint,
     calculate_step_reference,
     step_completion_condition,
 )
@@ -46,8 +49,8 @@ class VlmControllerState(str, Enum):
 
     MISSION = 'MISSION'
     REQUEST_OFFBOARD = 'REQUEST_OFFBOARD'
+    WAITING_VLM = 'WAITING_VLM'
     EXECUTING_STEP = 'EXECUTING_STEP'
-    HOLDING = 'HOLDING'
     REQUEST_MISSION = 'REQUEST_MISSION'
     ERROR = 'ERROR'
 
@@ -108,6 +111,12 @@ class VlmStepController(Node):
             model_qos,
         )
 
+        self.create_service(
+            Trigger,
+            '/vlm/start_session',
+            self._start_session_service,
+        )
+
         self.create_subscription(
             String,
             '/vlm/result',
@@ -152,6 +161,7 @@ class VlmStepController(Node):
 
         self.active_command: Optional[VlmStepCommand] = None
         self.step_plan: Optional[StepPlan] = None
+        self.hold_setpoint: Optional[HoldSetpoint] = None
         self.step_started_at: Optional[float] = None
         self.stable_cycles = 0
 
@@ -191,6 +201,10 @@ class VlmStepController(Node):
         self.declare_parameter('telemetry_timeout_sec', 1.5)
         self.declare_parameter('mode_timeout_sec', 8.0)
         self.declare_parameter('step_timeout_sec', 8.0)
+        self.declare_parameter(
+            'vlm_decision_timeout_sec',
+            90.0,
+        )
         self.declare_parameter('step_distance_m', 1.0)
         self.declare_parameter('step_speed_m_s', 1.0)
         self.declare_parameter('position_tolerance_m', 0.15)
@@ -230,6 +244,9 @@ class VlmStepController(Node):
         self.step_timeout_sec = float(
             value('step_timeout_sec')
         )
+        self.vlm_decision_timeout_sec = float(
+            value('vlm_decision_timeout_sec')
+        )
         self.step_distance_m = float(
             value('step_distance_m')
         )
@@ -264,6 +281,9 @@ class VlmStepController(Node):
             'telemetry_timeout_sec': self.telemetry_timeout_sec,
             'mode_timeout_sec': self.mode_timeout_sec,
             'step_timeout_sec': self.step_timeout_sec,
+            'vlm_decision_timeout_sec': (
+                self.vlm_decision_timeout_sec
+            ),
             'step_distance_m': self.step_distance_m,
             'step_speed_m_s': self.step_speed_m_s,
             'position_tolerance_m': self.position_tolerance_m,
@@ -300,6 +320,70 @@ class VlmStepController(Node):
         return int(
             self.get_clock().now().nanoseconds / 1000
         )
+
+    def _start_session_service(
+        self,
+        _request: Trigger.Request,
+        response: Trigger.Response,
+    ) -> Trigger.Response:
+        if not self.execution_enabled:
+            response.success = False
+            response.message = (
+                'VLM session start rejected: '
+                'execution is disabled.'
+            )
+            return response
+
+        if self.state != VlmControllerState.MISSION:
+            response.success = False
+            response.message = (
+                'VLM session start rejected from state '
+                f'{self.state.value}.'
+            )
+            return response
+
+        if not self._telemetry_ready():
+            response.success = False
+            response.message = (
+                'VLM session start rejected: '
+                'telemetry is not ready.'
+            )
+            return response
+
+        if not self._is_armed():
+            response.success = False
+            response.message = (
+                'VLM session start rejected: '
+                'vehicle is not armed.'
+            )
+            return response
+
+        if not self._is_auto_mission():
+            response.success = False
+            response.message = (
+                'VLM session start rejected: '
+                'vehicle is not in AUTO.MISSION.'
+            )
+            return response
+
+        self.last_failure_reason = None
+        self.active_command = None
+        self.step_plan = None
+        self.hold_setpoint = None
+        self.step_started_at = None
+        self.stable_cycles = 0
+
+        self._transition(
+            VlmControllerState.REQUEST_OFFBOARD,
+            'VLM session accepted; requesting Offboard hold.',
+        )
+
+        response.success = True
+        response.message = (
+            'VLM session accepted. '
+            'Wait for controller state WAITING_VLM.'
+        )
+        return response
 
     def _vehicle_status_callback(
         self,
@@ -427,10 +511,14 @@ class VlmStepController(Node):
         self,
         command: VlmStepCommand,
     ) -> None:
-        if self.state not in {
-            VlmControllerState.MISSION,
-            VlmControllerState.HOLDING,
-        }:
+        if self.state == VlmControllerState.MISSION:
+            self._publish_failed_status(
+                command,
+                'session_not_started',
+            )
+            return
+
+        if self.state != VlmControllerState.WAITING_VLM:
             self._publish_failed_status(
                 command,
                 'controller_busy',
@@ -451,64 +539,43 @@ class VlmStepController(Node):
             )
             return
 
-        if (
-            self.state == VlmControllerState.MISSION
-            and not self._is_auto_mission()
-        ):
-            self._publish_failed_status(
-                command,
-                'vehicle_not_in_mission',
-            )
-            return
-
-        if (
-            self.state == VlmControllerState.HOLDING
-            and not self._is_offboard()
-        ):
+        if not self._is_offboard():
             self._publish_failed_status(
                 command,
                 'offboard_not_active',
             )
             return
 
+        position = self.local_position
+        assert position is not None
+
         self.last_failure_reason = None
         self.active_command = command
         self.last_command_id = command.command_id
         self.stable_cycles = 0
 
-        if self.state == VlmControllerState.MISSION:
-            self.step_plan = None
-            self.step_started_at = None
-            self._transition(
-                VlmControllerState.REQUEST_OFFBOARD,
-                'First VLM step accepted; requesting Offboard.',
-            )
-        else:
-            position = self.local_position
-            assert position is not None
-
-            self.step_plan = calculate_step_plan(
-                suggested_move=command.suggested_move,
-                start_x=position.x,
-                start_y=position.y,
-                start_z=position.z,
-                yaw=position.heading,
-                distance_m=self.step_distance_m,
-            )
-            self.step_started_at = time.monotonic()
-            self._transition(
-                VlmControllerState.EXECUTING_STEP,
-                'Next VLM step accepted.',
-            )
+        self.step_plan = calculate_step_plan(
+            suggested_move=command.suggested_move,
+            start_x=position.x,
+            start_y=position.y,
+            start_z=position.z,
+            yaw=position.heading,
+            distance_m=self.step_distance_m,
+        )
+        self.step_started_at = time.monotonic()
+        self._transition(
+            VlmControllerState.EXECUTING_STEP,
+            'VLM step accepted from fixed Offboard hold.',
+        )
 
     def _accept_end_command(
         self,
         command: VlmStepCommand,
     ) -> None:
-        if self.state != VlmControllerState.HOLDING:
+        if self.state != VlmControllerState.WAITING_VLM:
             self._publish_failed_status(
                 command,
-                'end_requires_holding_state',
+                'end_requires_waiting_vlm_state',
             )
             return
 
@@ -575,8 +642,8 @@ class VlmStepController(Node):
 
         if (
             self.state in {
+                VlmControllerState.WAITING_VLM,
                 VlmControllerState.EXECUTING_STEP,
-                VlmControllerState.HOLDING,
             }
             and not self._is_offboard()
         ):
@@ -593,46 +660,44 @@ class VlmStepController(Node):
         elif self.state == VlmControllerState.REQUEST_OFFBOARD:
             self._run_request_offboard(now)
 
+        elif self.state == VlmControllerState.WAITING_VLM:
+            self._run_waiting_vlm(now)
+
         elif self.state == VlmControllerState.EXECUTING_STEP:
             self._run_executing_step(now)
-
-        elif self.state == VlmControllerState.HOLDING:
-            self._publish_step_target_hold()
 
         elif self.state == VlmControllerState.REQUEST_MISSION:
             self._run_request_mission(now)
 
         elif self.state == VlmControllerState.ERROR:
             if self._is_offboard():
-                self._publish_step_target_hold()
+                self._publish_hold_setpoint()
 
     def _run_request_offboard(self, now: float) -> None:
         self._publish_step_start_hold()
 
         if self._is_offboard():
-            command = self.active_command
             position = self.local_position
 
-            if command is None or position is None:
+            if position is None:
                 self._fail_active_command(
-                    'step_start_unavailable'
+                    'hold_start_unavailable'
                 )
                 return
 
-            self.step_plan = calculate_step_plan(
-                suggested_move=command.suggested_move,
-                start_x=position.x,
-                start_y=position.y,
-                start_z=position.z,
+            self.hold_setpoint = capture_hold_setpoint(
+                x=position.x,
+                y=position.y,
+                z=position.z,
                 yaw=position.heading,
-                distance_m=self.step_distance_m,
             )
-            self.step_started_at = now
+            self.step_plan = None
+            self.step_started_at = None
             self.stable_cycles = 0
             self._transition(
-                VlmControllerState.EXECUTING_STEP,
+                VlmControllerState.WAITING_VLM,
                 'PX4 confirmed Offboard mode; '
-                'captured current pose as step start.',
+                'captured fixed VLM hold setpoint.',
             )
             return
 
@@ -656,6 +721,17 @@ class VlmStepController(Node):
                 VehicleCommand.VEHICLE_CMD_DO_SET_MODE,
                 param1=1.0,
                 param2=6.0,
+            )
+
+    def _run_waiting_vlm(self, now: float) -> None:
+        self._publish_hold_setpoint()
+
+        if (
+            self._state_age(now)
+            > self.vlm_decision_timeout_sec
+        ):
+            self._fail_active_command(
+                'vlm_decision_timeout'
             )
 
     def _run_executing_step(self, now: float) -> None:
@@ -746,10 +822,17 @@ class VlmStepController(Node):
                 command,
                 status='completed',
             )
+            self.hold_setpoint = capture_hold_setpoint(
+                x=self.step_plan.target_x,
+                y=self.step_plan.target_y,
+                z=self.step_plan.target_z,
+                yaw=self.step_plan.yaw,
+            )
             self.active_command = None
             self._transition(
-                VlmControllerState.HOLDING,
-                'VLM step completed; holding target.',
+                VlmControllerState.WAITING_VLM,
+                'VLM step completed; '
+                'waiting for the next VLM decision.',
             )
 
     def _run_request_mission(self, now: float) -> None:
@@ -765,6 +848,7 @@ class VlmStepController(Node):
             )
             self.active_command = None
             self.step_plan = None
+            self.hold_setpoint = None
             self.step_started_at = None
             self._transition(
                 VlmControllerState.MISSION,
@@ -785,6 +869,21 @@ class VlmStepController(Node):
                 param2=4.0,
                 param3=4.0,
             )
+
+    def _publish_hold_setpoint(self) -> None:
+        if self.hold_setpoint is not None:
+            self._publish_trajectory_setpoint(
+                x=self.hold_setpoint.x,
+                y=self.hold_setpoint.y,
+                z=self.hold_setpoint.z,
+                vx=0.0,
+                vy=0.0,
+                vz=0.0,
+                yaw=self.hold_setpoint.yaw,
+            )
+            return
+
+        self._publish_step_target_hold()
 
     def _publish_current_hold_setpoint(self) -> None:
         position = self.local_position
@@ -940,6 +1039,15 @@ class VlmStepController(Node):
                 'yaw': float(self.step_plan.yaw),
             }
 
+        hold_target = None
+        if self.hold_setpoint is not None:
+            hold_target = {
+                'x': float(self.hold_setpoint.x),
+                'y': float(self.hold_setpoint.y),
+                'z': float(self.hold_setpoint.z),
+                'yaw': float(self.hold_setpoint.yaw),
+            }
+
         nav_state = None
         if self.vehicle_status is not None:
             nav_state = int(
@@ -949,6 +1057,12 @@ class VlmStepController(Node):
         return {
             'timestamp_us': self._now_us(),
             'state': self.state.value,
+            'ready_for_vlm': (
+                self.state == VlmControllerState.WAITING_VLM
+                and telemetry_ready
+                and self._is_armed()
+                and self._is_offboard()
+            ),
             'execution_enabled': self.execution_enabled,
             'telemetry_ready': telemetry_ready,
             'armed': self._is_armed(),
@@ -959,6 +1073,7 @@ class VlmStepController(Node):
             'last_command_id': self.last_command_id,
             'current_position': current_position,
             'step_target': step_target,
+            'hold_target': hold_target,
             'last_failure_reason': (
                 self.last_failure_reason
             ),
@@ -1035,6 +1150,8 @@ class VlmStepController(Node):
         )
 
     def _fail_active_command(self, reason: str) -> None:
+        self.last_failure_reason = reason
+
         if self.active_command is not None:
             self._publish_failed_status(
                 self.active_command,

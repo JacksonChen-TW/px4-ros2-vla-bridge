@@ -12,6 +12,7 @@ vlm_step_controller:
     telemetry_timeout_sec: 1.5
     mode_timeout_sec: 8.0
     step_timeout_sec: 8.0
+    vlm_decision_timeout_sec: 90.0
 
     step_distance_m: 1.0
     step_speed_m_s: 1.0
