@@ -162,6 +162,7 @@ class VlmStepController(Node):
         self.active_command: Optional[VlmStepCommand] = None
         self.step_plan: Optional[StepPlan] = None
         self.hold_setpoint: Optional[HoldSetpoint] = None
+        self.error_hold_setpoint: Optional[HoldSetpoint] = None
         self.step_started_at: Optional[float] = None
         self.stable_cycles = 0
 
@@ -370,6 +371,7 @@ class VlmStepController(Node):
         self.active_command = None
         self.step_plan = None
         self.hold_setpoint = None
+        self.error_hold_setpoint = None
         self.step_started_at = None
         self.stable_cycles = 0
 
@@ -621,7 +623,8 @@ class VlmStepController(Node):
                 VlmControllerState.ERROR,
             }:
                 self._fail_active_command(
-                    'telemetry_timeout'
+                    'telemetry_timeout',
+                    capture_current_hold=False,
                 )
             return
 
@@ -636,7 +639,8 @@ class VlmStepController(Node):
             and not self._is_armed()
         ):
             self._fail_active_command(
-                'vehicle_disarmed'
+                'vehicle_disarmed',
+                capture_current_hold=False,
             )
             return
 
@@ -648,8 +652,18 @@ class VlmStepController(Node):
             and not self._is_offboard()
         ):
             self._fail_active_command(
-                'offboard_lost'
+                'offboard_lost',
+                capture_current_hold=False,
             )
+            return
+
+        if self.state == VlmControllerState.ERROR:
+            if (
+                self._is_offboard()
+                and self.error_hold_setpoint is not None
+            ):
+                self._publish_offboard_control_mode()
+                self._publish_error_hold_setpoint()
             return
 
         self._publish_offboard_control_mode()
@@ -669,9 +683,6 @@ class VlmStepController(Node):
         elif self.state == VlmControllerState.REQUEST_MISSION:
             self._run_request_mission(now)
 
-        elif self.state == VlmControllerState.ERROR:
-            if self._is_offboard():
-                self._publish_hold_setpoint()
 
     def _run_request_offboard(self, now: float) -> None:
         self._publish_step_start_hold()
@@ -737,13 +748,15 @@ class VlmStepController(Node):
     def _run_executing_step(self, now: float) -> None:
         if not self._is_armed():
             self._fail_active_command(
-                'vehicle_disarmed'
+                'vehicle_disarmed',
+                capture_current_hold=False,
             )
             return
 
         if not self._is_offboard():
             self._fail_active_command(
-                'offboard_lost'
+                'offboard_lost',
+                capture_current_hold=False,
             )
             return
 
@@ -869,6 +882,58 @@ class VlmStepController(Node):
                 param2=4.0,
                 param3=4.0,
             )
+
+    def _capture_current_error_hold(self) -> bool:
+        position = getattr(
+            self,
+            'local_position',
+            None,
+        )
+
+        if position is None:
+            self.error_hold_setpoint = None
+            return False
+
+        if not (
+            bool(getattr(position, 'xy_valid', False))
+            and bool(getattr(position, 'z_valid', False))
+            and bool(
+                getattr(
+                    position,
+                    'heading_good_for_control',
+                    False,
+                )
+            )
+        ):
+            self.error_hold_setpoint = None
+            return False
+
+        try:
+            self.error_hold_setpoint = capture_hold_setpoint(
+                x=position.x,
+                y=position.y,
+                z=position.z,
+                yaw=position.heading,
+            )
+        except (TypeError, ValueError):
+            self.error_hold_setpoint = None
+            return False
+
+        return True
+
+    def _publish_error_hold_setpoint(self) -> None:
+        if self.error_hold_setpoint is None:
+            return
+
+        self._publish_trajectory_setpoint(
+            x=self.error_hold_setpoint.x,
+            y=self.error_hold_setpoint.y,
+            z=self.error_hold_setpoint.z,
+            vx=0.0,
+            vy=0.0,
+            vz=0.0,
+            yaw=self.error_hold_setpoint.yaw,
+        )
 
     def _publish_hold_setpoint(self) -> None:
         if self.hold_setpoint is not None:
@@ -1039,13 +1104,19 @@ class VlmStepController(Node):
                 'yaw': float(self.step_plan.yaw),
             }
 
+        effective_hold_setpoint = self.hold_setpoint
+        if self.state == VlmControllerState.ERROR:
+            effective_hold_setpoint = (
+                self.error_hold_setpoint
+            )
+
         hold_target = None
-        if self.hold_setpoint is not None:
+        if effective_hold_setpoint is not None:
             hold_target = {
-                'x': float(self.hold_setpoint.x),
-                'y': float(self.hold_setpoint.y),
-                'z': float(self.hold_setpoint.z),
-                'yaw': float(self.hold_setpoint.yaw),
+                'x': float(effective_hold_setpoint.x),
+                'y': float(effective_hold_setpoint.y),
+                'z': float(effective_hold_setpoint.z),
+                'yaw': float(effective_hold_setpoint.yaw),
             }
 
         nav_state = None
@@ -1149,8 +1220,17 @@ class VlmStepController(Node):
             f'reason={reason}'
         )
 
-    def _fail_active_command(self, reason: str) -> None:
+    def _fail_active_command(
+        self,
+        reason: str,
+        *,
+        capture_current_hold: bool = True,
+    ) -> None:
         self.last_failure_reason = reason
+        self.error_hold_setpoint = None
+
+        if capture_current_hold:
+            self._capture_current_error_hold()
 
         if self.active_command is not None:
             self._publish_failed_status(

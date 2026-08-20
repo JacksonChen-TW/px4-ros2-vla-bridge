@@ -79,6 +79,8 @@ def make_callback_node():
     node.active_command = None
     node.step_plan = None
     node.hold_setpoint = None
+    node.error_hold_setpoint = None
+    node.local_position = None
     node.step_started_at = None
     node.stable_cycles = 0
 
@@ -506,6 +508,7 @@ def _make_executing_step_node(command_id):
         yaw=0.0,
     )
     node.step_started_at = time.monotonic()
+    node.local_position = FakePosition()
 
     return node, logger
 
@@ -519,6 +522,7 @@ def test_active_command_fails_when_vehicle_disarms():
 
     assert node.state == VlmControllerState.ERROR
     assert node.active_command is None
+    assert node.error_hold_setpoint is None
     assert _last_status_payload(node) == {
         'command_id': 30,
         'suggested_move': 'forward',
@@ -537,6 +541,7 @@ def test_active_command_fails_when_offboard_is_lost():
 
     assert node.state == VlmControllerState.ERROR
     assert node.active_command is None
+    assert node.error_hold_setpoint is None
     assert _last_status_payload(node) == {
         'command_id': 31,
         'suggested_move': 'forward',
@@ -557,6 +562,12 @@ def test_active_command_fails_on_step_timeout():
 
     assert node.state == VlmControllerState.ERROR
     assert node.active_command is None
+    assert node.error_hold_setpoint == HoldSetpoint(
+        x=0.0,
+        y=0.0,
+        z=-3.0,
+        yaw=0.0,
+    )
     assert _last_status_payload(node) == {
         'command_id': 32,
         'suggested_move': 'forward',
@@ -576,6 +587,7 @@ def test_active_command_fails_when_telemetry_times_out():
     assert node.state == VlmControllerState.ERROR
     assert node.active_command is None
     assert node.heartbeat_started_at is None
+    assert node.error_hold_setpoint is None
     assert _last_status_payload(node) == {
         'command_id': 33,
         'suggested_move': 'forward',
@@ -597,6 +609,7 @@ def test_waiting_vlm_enters_error_when_vehicle_disarms():
 
     assert node.state == VlmControllerState.ERROR
     assert node.active_command is None
+    assert node.error_hold_setpoint is None
     assert node.step_status_pub.messages == []
     assert 'vehicle_disarmed' in logger.info_messages[-1]
 
@@ -616,6 +629,7 @@ def test_waiting_vlm_enters_error_when_offboard_is_lost():
 
     assert node.state == VlmControllerState.ERROR
     assert node.active_command is None
+    assert node.error_hold_setpoint is None
     assert node.step_status_pub.messages == []
     assert 'offboard_lost' in logger.info_messages[-1]
 
@@ -1258,6 +1272,14 @@ def test_waiting_vlm_timeout_enters_error():
         z=-3.0,
         yaw=0.5,
     )
+
+    class WaitingPosition(FakePosition):
+        x = 1.05
+        y = 1.95
+        z = -3.02
+        heading = 0.5
+
+    node.local_position = WaitingPosition()
     node.trajectory_pub = FakePublisher()
     node._now_us = lambda: 123456
 
@@ -1267,6 +1289,12 @@ def test_waiting_vlm_timeout_enters_error():
     assert node.active_command is None
     assert node.last_failure_reason == (
         'vlm_decision_timeout'
+    )
+    assert node.error_hold_setpoint == HoldSetpoint(
+        x=1.05,
+        y=1.95,
+        z=-3.02,
+        yaw=0.5,
     )
     assert node.step_status_pub.messages == []
     assert len(node.trajectory_pub.messages) == 1
@@ -1282,6 +1310,12 @@ def test_error_continues_fixed_hold_when_offboard_is_active():
     node.state = VlmControllerState.ERROR
     node.heartbeat_started_at = None
     node.hold_setpoint = HoldSetpoint(
+        x=9.0,
+        y=9.0,
+        z=-9.0,
+        yaw=1.0,
+    )
+    node.error_hold_setpoint = HoldSetpoint(
         x=1.0,
         y=2.0,
         z=-3.0,
@@ -1338,3 +1372,151 @@ def test_waiting_vlm_status_reports_ready_and_hold_target():
         'z': -3.0,
         'yaw': 0.5,
     }
+
+def test_error_without_safe_hold_does_not_publish_trajectory():
+    node, _logger = make_callback_node()
+
+    node.execution_enabled = True
+    node.state = VlmControllerState.ERROR
+    node.heartbeat_started_at = None
+
+    # A normal VLM hold must never be reused as an ERROR hold.
+    node.hold_setpoint = HoldSetpoint(
+        x=8.0,
+        y=8.0,
+        z=-8.0,
+        yaw=1.0,
+    )
+    node.error_hold_setpoint = None
+
+    node.offboard_mode_pub = FakePublisher()
+    node.trajectory_pub = FakePublisher()
+    node._now_us = lambda: 123456
+    node._telemetry_ready = lambda now=None: True
+    node._is_offboard = lambda: True
+
+    node._control_tick()
+
+    assert node.state == VlmControllerState.ERROR
+    assert node.offboard_mode_pub.messages == []
+    assert node.trajectory_pub.messages == []
+
+def test_error_status_reports_only_safe_error_hold():
+    node, _logger = make_callback_node()
+
+    class OffboardStatus(FakeStatus):
+        nav_state = VehicleStatus.NAVIGATION_STATE_OFFBOARD
+
+    node.execution_enabled = True
+    node.state = VlmControllerState.ERROR
+    node.vehicle_status = OffboardStatus()
+    node.local_position = FakePosition()
+    node.hold_setpoint = HoldSetpoint(
+        x=9.0,
+        y=9.0,
+        z=-9.0,
+        yaw=1.0,
+    )
+    node.error_hold_setpoint = HoldSetpoint(
+        x=1.0,
+        y=2.0,
+        z=-3.0,
+        yaw=0.5,
+    )
+    node.last_failure_reason = 'step_timeout'
+
+    node._now_us = lambda: 777777
+    node._telemetry_ready = lambda: True
+
+    payload = node._build_controller_status_payload()
+
+    assert payload['state'] == 'ERROR'
+    assert payload['ready_for_vlm'] is False
+    assert payload['offboard'] is True
+    assert payload['hold_target'] == {
+        'x': 1.0,
+        'y': 2.0,
+        'z': -3.0,
+        'yaw': 0.5,
+    }
+    assert payload['last_failure_reason'] == (
+        'step_timeout'
+    )
+
+
+def test_error_status_hides_unsafe_normal_hold():
+    node, _logger = make_callback_node()
+
+    class OffboardStatus(FakeStatus):
+        nav_state = VehicleStatus.NAVIGATION_STATE_OFFBOARD
+
+    node.execution_enabled = True
+    node.state = VlmControllerState.ERROR
+    node.vehicle_status = OffboardStatus()
+    node.local_position = FakePosition()
+    node.hold_setpoint = HoldSetpoint(
+        x=9.0,
+        y=9.0,
+        z=-9.0,
+        yaw=1.0,
+    )
+    node.error_hold_setpoint = None
+    node.last_failure_reason = 'telemetry_timeout'
+
+    node._now_us = lambda: 888888
+    node._telemetry_ready = lambda: True
+
+    payload = node._build_controller_status_payload()
+
+    assert payload['state'] == 'ERROR'
+    assert payload['ready_for_vlm'] is False
+    assert payload['hold_target'] is None
+    assert payload['last_failure_reason'] == (
+        'telemetry_timeout'
+    )
+
+def test_error_hold_capture_rejects_missing_position():
+    node, _logger = make_callback_node()
+
+    node.local_position = None
+    node.error_hold_setpoint = HoldSetpoint(
+        x=1.0,
+        y=2.0,
+        z=-3.0,
+        yaw=0.5,
+    )
+
+    assert node._capture_current_error_hold() is False
+    assert node.error_hold_setpoint is None
+
+
+@pytest.mark.parametrize(
+    'invalid_field',
+    [
+        'xy_valid',
+        'z_valid',
+        'heading_good_for_control',
+    ],
+)
+def test_error_hold_capture_rejects_invalid_position_flag(
+    invalid_field,
+):
+    node, _logger = make_callback_node()
+
+    position = FakePosition()
+    setattr(position, invalid_field, False)
+    node.local_position = position
+
+    assert node._capture_current_error_hold() is False
+    assert node.error_hold_setpoint is None
+
+
+def test_error_hold_capture_rejects_non_finite_position():
+    node, _logger = make_callback_node()
+
+    position = FakePosition()
+    position.x = float('nan')
+    node.local_position = position
+
+    assert node._capture_current_error_hold() is False
+    assert node.error_hold_setpoint is None
