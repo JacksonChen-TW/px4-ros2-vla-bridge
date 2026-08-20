@@ -485,13 +485,18 @@ def test_complete_vlm_fake_px4_sequence():
         ]
 
     finally:
-        executor.shutdown()
-
-        if spin_thread is not None:
-            spin_thread.join(timeout=2.0)
-
         for node in nodes:
             executor.remove_node(node)
+
+        executor.shutdown(timeout_sec=5.0)
+
+        if spin_thread is not None:
+            spin_thread.join(timeout=5.0)
+            assert not spin_thread.is_alive(), (
+                'ROS executor spin thread did not stop.'
+            )
+
+        for node in nodes:
             node.destroy_node()
 
         if rclpy.ok():
