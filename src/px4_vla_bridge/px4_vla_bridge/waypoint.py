@@ -5,8 +5,10 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from px4_vla_bridge.validation import finite_float, positive_float
 
-@dataclass(frozen=True)
+
+@dataclass(frozen=True, slots=True)
 class WaypointTarget:
     """Local NED waypoint with a fixed yaw target."""
 
@@ -15,8 +17,12 @@ class WaypointTarget:
     z: float
     yaw: float
 
+    def __post_init__(self) -> None:
+        for name in ('x', 'y', 'z', 'yaw'):
+            object.__setattr__(self, name, finite_float(getattr(self, name), name))
 
-@dataclass(frozen=True)
+
+@dataclass(frozen=True, slots=True)
 class WaypointSample:
     """Vehicle position and velocity used for arrival detection."""
 
@@ -26,6 +32,8 @@ class WaypointSample:
     vx: float
     vy: float
     vz: float
+
+    # Samples may carry NaN from telemetry; arrival check rejects them.
 
 
 def calculate_forward_waypoint(
@@ -85,7 +93,7 @@ def horizontal_distance_m(
 ) -> float:
     """Return horizontal Euclidean distance in local NED coordinates."""
 
-    return math.hypot(target_x - current_x, target_y - current_y)
+    return math.hypot(finite_float(target_x,'target_x')-finite_float(current_x,'current_x'), finite_float(target_y,'target_y')-finite_float(current_y,'current_y'))
 
 
 def waypoint_arrival_condition(
