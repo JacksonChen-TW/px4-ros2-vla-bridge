@@ -1,4 +1,4 @@
-# px4_vla_ws
+# px4-ros2-vla-bridge
 
 PX4 ROS 2 VLA flight control validation workspace.
 
