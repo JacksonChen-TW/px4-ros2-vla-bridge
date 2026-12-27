@@ -20,3 +20,24 @@ src/px4_msgs/
 
 # Flight test records
 test_records/
+
+# Secrets / credentials (never commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+secrets/
+
+
+
+
+
+
+
+
+
+
