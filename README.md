@@ -2,6 +2,8 @@
 
 PX4 ROS 2 VLA flight control validation workspace.
 
+![PX4-ROS2-VLA bridge architecture](images/architecture.svg)
+
 研究工作區：以 Vision-Language-Action (VLA) / VLM 步進控制為核心，透過 ROS 2 與 PX4 offboard 介面進行 SITL 模擬與實機飛控驗證。
 
 > ⚠️ 飛行相關操作務必先完成 SITL 驗證，並遵循 `src/px4_vla_bridge/docs/` 的安全檢查清單。
@@ -33,6 +35,7 @@ PX4 Autopilot (SITL 或實機)
 | `src/px4_vla_bridge/test/` | 單元測試（schema、state、controller、waypoint 等） |
 | `deploy/systemd/` | systemd 服務單元（agent / bridge / uxrce） |
 | `tools/` | SITL 與實機輔助腳本 |
+| `images/` | 架構示意圖 |
 
 詳細節點、topic 與參數說明請見套件文件：[`src/px4_vla_bridge/README.md`](src/px4_vla_bridge/README.md)
 
