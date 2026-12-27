@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="640" viewBox="0 0 1200 640" role="img" aria-labelledby="title desc">
+  <title id="title">PX4 ROS 2 VLA flight control architecture</title>
+  <desc id="desc">VLM/VLA step decision feeds the px4_vla_bridge ROS 2 package, which bridges to PX4 Autopilot via uXRCE-DDS and MAVLink, with telemetry feedback.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0d1117"/><stop offset="1" stop-color="#16202e"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#58a6ff"/>
+    </marker>
+    <marker id="arrow2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#3fb950"/>
+    </marker>
+    <style>
+      .h{font:700 34px 'Segoe UI',Arial,sans-serif;fill:#f0f6fc}
+      .sub{font:400 17px 'Segoe UI',Arial,sans-serif;fill:#9fb3c8}
+      .t{font:700 23px 'Segoe UI',Arial,sans-serif;fill:#f0f6fc}
+      .b{font:400 17px 'Segoe UI',Arial,sans-serif;fill:#c9d6e3}
+      .s{font:400 15px 'Segoe UI',Arial,sans-serif;fill:#8b9bb4}
+      .lbl{font:600 15px 'Segoe UI',Arial,sans-serif;fill:#58a6ff}
+      .lbl2{font:600 15px 'Segoe UI',Arial,sans-serif;fill:#3fb950}
+      .box{rx:18;stroke-width:2}
+    </style>
+  </defs>
+  <rect width="1200" height="640" fill="url(#bg)"/>
+  <text x="60" y="70" class="h">PX4 · ROS 2 · VLA Flight Control</text>
+  <text x="60" y="102" class="sub">px4_vla_ws — VLM step control to PX4 offboard, SITL &amp; physical flight validation</text>
+
+  <!-- VLA -->
+  <rect x="60" y="190" width="300" height="220" class="box" fill="#1b2a4a" stroke="#bc8cff"/>
+  <text x="210" y="238" text-anchor="middle" class="t">🧠 VLA / VLM</text>
+  <text x="210" y="272" text-anchor="middle" class="b">Vision-Language-Action</text>
+  <text x="210" y="300" text-anchor="middle" class="b">step decision</text>
+  <text x="210" y="340" text-anchor="middle" class="s">camera · instruction</text>
+  <text x="210" y="366" text-anchor="middle" class="s">→ step command / waypoint</text>
+
+  <!-- Bridge -->
+  <rect x="450" y="150" width="320" height="300" class="box" fill="#12283d" stroke="#58a6ff"/>
+  <text x="610" y="196" text-anchor="middle" class="t">🔗 px4_vla_bridge</text>
+  <text x="610" y="224" text-anchor="middle" class="s">ROS 2 package (ament_python)</text>
+  <rect x="480" y="244" width="260" height="52" rx="12" fill="#1a3653"/>
+  <text x="610" y="276" text-anchor="middle" class="b">vlm_step_controller</text>
+  <rect x="480" y="308" width="260" height="52" rx="12" fill="#1a3653"/>
+  <text x="610" y="340" text-anchor="middle" class="b">phase1_bridge · start_gate</text>
+  <rect x="480" y="372" width="260" height="52" rx="12" fill="#1a3653"/>
+  <text x="610" y="404" text-anchor="middle" class="b">legacy command / telemetry</text>
+
+  <!-- PX4 -->
+  <rect x="860" y="190" width="280" height="220" class="box" fill="#123324" stroke="#3fb950"/>
+  <text x="1000" y="238" text-anchor="middle" class="t">🚁 PX4 Autopilot</text>
+  <text x="1000" y="272" text-anchor="middle" class="b">Offboard control</text>
+  <text x="1000" y="300" text-anchor="middle" class="b">SITL / physical vehicle</text>
+  <text x="1000" y="340" text-anchor="middle" class="s">failsafe · geofence</text>
+  <text x="1000" y="366" text-anchor="middle" class="s">arm · takeoff · land</text>
+
+  <!-- arrows -->
+  <path d="M360,280 H442" stroke="#58a6ff" stroke-width="3" fill="none" marker-end="url(#arrow)"/>
+  <text x="401" y="262" text-anchor="middle" class="lbl">step /</text>
+  <text x="401" y="318" text-anchor="middle" class="lbl">waypoint</text>
+  <path d="M770,280 H852" stroke="#58a6ff" stroke-width="3" fill="none" marker-end="url(#arrow)"/>
+  <text x="811" y="252" text-anchor="middle" class="lbl">uXRCE-DDS</text>
+  <text x="811" y="318" text-anchor="middle" class="lbl">MAVLink</text>
+  <path d="M1000,410 V520 H210 V418" stroke="#3fb950" stroke-width="3" stroke-dasharray="8 6" fill="none" marker-end="url(#arrow2)"/>
+  <text x="605" y="552" text-anchor="middle" class="lbl2">telemetry · vehicle state · feedback loop</text>
+
+  <text x="60" y="605" class="s">config/ SITL · physical · physical-VLM profiles   |   launch/   |   test/   |   deploy/systemd   |   tools/</text>
+</svg>
