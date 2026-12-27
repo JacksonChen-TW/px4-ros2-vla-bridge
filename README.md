@@ -2,9 +2,9 @@
 
 PX4 ROS 2 VLA flight control validation workspace.
 
-私人研究工作區：以 Vision-Language-Action (VLA) / VLM 步進控制為核心，透過 ROS 2 與 PX4 offboard 介面進行 SITL 模擬與實機飛控驗證。
+研究工作區：以 Vision-Language-Action (VLA) / VLM 步進控制為核心，透過 ROS 2 與 PX4 offboard 介面進行 SITL 模擬與實機飛控驗證。
 
-> ⚠️ 本 repo 為 Private，僅供內部研究與驗證。飛行相關操作務必先完成 SITL 驗證，並遵循 `src/px4_vla_bridge/docs/` 的安全檢查清單。
+> ⚠️ 飛行相關操作務必先完成 SITL 驗證，並遵循 `src/px4_vla_bridge/docs/` 的安全檢查清單。
 
 ## 架構概覽
 
@@ -60,7 +60,6 @@ colcon test-result --verbose
 
 - 切勿提交密鑰、憑證、`.env` 或個人設定；`.gitignore` 已忽略 `.env*`、`*.pem`、`*.key`、`credentials.json`、`secrets/` 等。
 - 實機飛行前請完成 `src/px4_vla_bridge/docs/` 中的 physical checklist，並確認 offboard 安全門檻（start gate）與失效保護設定。
-- 本 repo 保持 Private；公開前須另行盤點歷史紀錄與設定檔。
 
 ## 授權
 
