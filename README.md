@@ -8,6 +8,20 @@ PX4 ROS 2 VLA flight control validation workspace.
 
 > ⚠️ 飛行相關操作務必先完成 SITL 驗證，並遵循 `src/px4_vla_bridge/docs/` 的安全檢查清單。
 
+## 實機與模擬照片
+
+![UAV hardware and communication architecture](images/uav-hardware.jpg)
+
+*UAV 硬體與通訊架構：Jetson Orin NX、Cube Orange+、TELEM1 + Micro XRCE-DDS、前向 USB 相機。*
+
+| ROS 2 節點圖 | 系統流程 |
+| --- | --- |
+| ![ROS 2 node graph](images/ros2-node-graph.jpg) | ![System flow](images/system-flow.jpg) |
+
+| Isaac Sim 模擬 | 深度避障 |
+| --- | --- |
+| ![Isaac Sim simulation](images/isaac-sim.jpg) | ![Depth-based obstacle avoidance](images/depth-obstacle.jpg) |
+
 ## 架構概覽
 
 ```text
