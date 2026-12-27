@@ -67,3 +67,9 @@ colcon test-result --verbose
 ## 授權
 
 Apache License 2.0，見 [`LICENSE`](LICENSE)。
+
+## Optimization notes (2026-12-27)
+- Added `validation.py`: rejects bool/NaN/inf numeric inputs.
+- `WaypointTarget` validates finite fields; `horizontal_distance_m` rejects NaN.
+- `StabilityGate` requires a positive int cycle count; dataclasses use `slots=True`.
+- Pure-logic tests: 267 passed. ROS-dependent tests require rclpy/px4_msgs.
